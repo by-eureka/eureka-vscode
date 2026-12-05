@@ -9,7 +9,11 @@ export function candidateReceipt(status: string, sources: CandidateSource[]): Ca
 /** Old/imported candidates have no authenticated receipt and stay uncertified. */
 export function checkCandidateReceipt(receipt: CandidateReceipt | undefined, sources: CandidateSource[]): boolean {
   if (!receipt) return false;
-  if (Object.keys(receipt.hashes).length !== sources.length || sources.some(s => !Object.hasOwn(receipt.hashes, s.file) || receipt.hashes[s.file] !== sourceHash(s.text))) throw new Error('Candidate changed after capture. Its previous verification status no longer applies. Reverify the modified source before applying it.');
+  const remaining = new Set(Object.keys(receipt.hashes));
+  const matches = sources.every(({ file, text }) => remaining.delete(file) && receipt.hashes[file] === sourceHash(text));
+  if (!matches || remaining.size > 0) {
+    throw new Error('Candidate changed after capture. Its previous verification status no longer applies. Reverify the modified source before applying it.');
+  }
   return receipt.status === 'verified';
 }
 export function reviewDocumentName(file: string): string { return `${file.replaceAll('/', '_')}.txt`; }

@@ -1,0 +1,34 @@
+name: Harness workflow contract
+on:
+  workflow_call:
+  schedule:
+    - cron: '21 7 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compatibility:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          path: client
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: by-eureka/eureka
+          ref: ${{ github.event_name == 'schedule' && 'dev' || 'd54ffa3397d8df8f5c886182102f4911f19cd26c' }}
+          path: controller
+          persist-credentials: false
+      - run: git -C controller rev-parse HEAD
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Check workflow compatibility
+        working-directory: client
+        run: |
+          npm ci
+          npm run compile
+          node test/workflow-contract.cjs ../controller

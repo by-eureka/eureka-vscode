@@ -41,7 +41,9 @@
     "taskDefinitions": [
       {
         "type": "eureka-setup",
-        "required": ["id"],
+        "required": [
+          "id"
+        ],
         "properties": {
           "id": {
             "type": "string",
@@ -373,7 +375,7 @@
           },
           {
             "id": "targets",
-            "title": "Choose the project\u2019s proof targets",
+            "title": "Choose the project’s proof targets",
             "description": "[Configure proof files and required declarations](command:eureka.prepareProject)",
             "completionEvents": [
               "onCommand:eureka.prepareProject"
@@ -405,7 +407,7 @@
           "type": "webview",
           "id": "eureka.assistant",
           "name": "Eureka",
-          "contextualTitle": "Eureka \u00b7 Lean assistant"
+          "contextualTitle": "Eureka · Lean assistant"
         }
       ]
     },
@@ -431,7 +433,8 @@
     "package": "node scripts/package.cjs",
     "check-package": "vsce ls",
     "test:host": "npm run compile && node scripts/test-host.cjs",
-    "test:lean-host": "npm run compile && node scripts/test-lean-host.cjs"
+    "test:lean-host": "npm run compile && node scripts/test-lean-host.cjs",
+    "test:coverage": "npm run compile && c8 node --test dist/test/*.test.js"
   },
   "devDependencies": {
     "@types/jsdom": "^30.0.0",
@@ -439,6 +442,7 @@
     "@types/vscode": "~1.95.0",
     "@vscode/test-electron": "^3.1.0",
     "@vscode/vsce": "^3.0.0",
+    "c8": "12.0.0",
     "jsdom": "^29.1.1",
     "typescript": "^5.7.0"
   },
