@@ -18,8 +18,9 @@ test('Docker mounts reject option injection and preserve spaces as literal argum
   assert.ok(!native.includes('EUREKA_DOCKER_HOST_LOOPBACK=1'));
   assert.throws(() => controllerArguments({ image: 'x', volume: 'x', socket: '/socket', socketGid: 0 }, '/storage', '/storage/runs/other'));
 });
-test('automatic backend preserves native Linux and selects Docker on macOS', () => {
+test('automatic backend uses prebuilt images while retaining configured Linux checkouts', () => {
   assert.equal(useDocker('auto', 'darwin'), true);
-  assert.equal(useDocker('auto', 'linux'), false);
+  assert.equal(useDocker('auto', 'linux'), true);
+  assert.equal(useDocker('auto', 'linux', true), false);
   assert.equal(useDocker('docker', 'linux'), true);
 });

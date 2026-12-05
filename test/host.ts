@@ -21,7 +21,17 @@ export async function run() {
   await vscode.commands.executeCommand('eureka.openDashboard');
   for (let n = 0; n < 100 && !vscode.window.tabGroups.all.flatMap(g => g.tabs).some(tab => tab.label === 'Eureka · Lean workflows'); n++) await new Promise(resolve => setTimeout(resolve, 50));
   assert.equal(vscode.window.tabGroups.all.flatMap(g => g.tabs).filter(tab => tab.label === 'Eureka · Lean workflows').length, 1, 'Dashboard opens');
+  if (process.env.EUREKA_UPGRADE_PHASE === 'check') {
+    const original = path.join(process.env.EUREKA_SMOKE_WORKSPACE!, 'Proofs/Solution.lean');
+    const before = await fs.readFile(original, 'utf8');
+    await vscode.commands.executeCommand('eureka.reviewChanges');
+    await vscode.commands.executeCommand('eureka.applyReviewedChanges');
+    assert.match(await fs.readFile(original, 'utf8'), /Nat.add_comm a b/, 'Upgrade preserves a reviewable verified candidate');
+    await vscode.commands.executeCommand('eureka.undoReviewedChanges');
+    assert.equal(await fs.readFile(original, 'utf8'), before);
+  }
   if (process.env.EUREKA_PROOF_IMAGE) await installedProof(process.env.EUREKA_SMOKE_WORKSPACE!, process.env.EUREKA_PROOF_IMAGE);
+  if (process.env.EUREKA_UPGRADE_PHASE === 'seed') return;
   if (process.env.EUREKA_SMOKE_WORKSPACE) await reviewLifecycle(extension.extensionUri, process.env.EUREKA_SMOKE_WORKSPACE);
   if (process.env.EUREKA_SMOKE_RESULT) await fs.writeFile(process.env.EUREKA_SMOKE_RESULT, 'PASS: activation, native sidebar, commands, code actions/lenses, plaintext review, accept/save, undo, discard, save-participant protection, path replacement, and newer-edit protection\n');
 }
@@ -163,10 +173,31 @@ async function reviewLifecycle(extensionUri: vscode.Uri, root: string) {
     await deactivate();
     const other = path.join(path.dirname(root), 'closed-project');
     await fs.mkdir(other); await fs.writeFile(path.join(other, 'Demo.lean'), before);
-    storage.set('runs', [{ ...noteRun, id: 'closed', root: other, files: ['Demo.lean'], newFiles: [], receipts: undefined }]); activate(context);
+    await fs.writeFile(path.join(directory, 'trace.jsonl'), JSON.stringify({ ts_ms: Date.now(), event: 'attempt_end', attempt: 'attempt-000001', status: 'verified', candidate: path.join(directory, 'candidate.lean') }) + '\n');
+    await fs.writeFile(path.join(directory, 'candidate.lean'), after);
+    storage.set('runs', [{ ...noteRun, id: 'closed', root: other, files: ['Demo.lean'], newFiles: [], receipts: { 'attempt-000001': candidateReceipt('verified', [{ file: 'Demo.lean', text: after }]) } }]); activate(context);
+    async function secondFolder(open: boolean) {
+      const changed = new Promise<void>(resolve => {
+        const listener = vscode.workspace.onDidChangeWorkspaceFolders(() => { listener.dispose(); resolve(); });
+      });
+      const folder = { uri: vscode.Uri.file(other) };
+      assert.ok(vscode.workspace.updateWorkspaceFolders(1, open ? 0 : 1, ...(open ? [folder] : [])));
+      await changed;
+    }
+    await secondFolder(true);
     await vscode.commands.executeCommand('eureka.reviewChanges');
     await vscode.commands.executeCommand('eureka.applyReviewedChanges');
-    assert.equal(await fs.readFile(path.join(other, 'Demo.lean'), 'utf8'), before, 'A saved run cannot edit a closed project');
+    const otherFile = path.join(other, 'Demo.lean');
+    assert.equal(await fs.readFile(otherFile, 'utf8'), after, 'Open second project can accept the candidate');
+    await secondFolder(false);
+    await vscode.commands.executeCommand('eureka.undoReviewedChanges');
+    assert.equal(await fs.readFile(otherFile, 'utf8'), after, 'Undo cannot change a closed project');
+    await secondFolder(true);
+    await vscode.commands.executeCommand('eureka.undoReviewedChanges');
+    assert.equal(await fs.readFile(otherFile, 'utf8'), before, 'Reopened project can undo the candidate');
+    await secondFolder(false);
+    await vscode.commands.executeCommand('eureka.applyReviewedChanges');
+    assert.equal(await fs.readFile(otherFile, 'utf8'), before, 'Accept cannot change a closed project');
     await deactivate();
     const history = Array.from({ length: 150 }, (_, i) => ({ ...noteRun, id: randomUUID(), started: i }));
     storage.set('runs', history); activate(context); await deactivate();

@@ -38,6 +38,18 @@
     "virtualWorkspaces": false
   },
   "contributes": {
+    "taskDefinitions": [
+      {
+        "type": "eureka-setup",
+        "required": ["id"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Unique ID of the runtime setup operation."
+          }
+        }
+      }
+    ],
     "commands": [
       {
         "command": "eureka.openAssistant",
@@ -333,7 +345,7 @@
           ],
           "default": "auto",
           "scope": "machine",
-          "description": "auto uses Docker runtime images on macOS and the existing native controller on Linux. docker uses prebuilt runtime images on either host."
+          "description": "auto uses prebuilt images on macOS and Linux, preserving existing native Linux checkouts. Select native for the Linux source installer."
         }
       }
     },

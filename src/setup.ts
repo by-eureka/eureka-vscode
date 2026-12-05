@@ -1,6 +1,6 @@
 import * as path from 'node:path';
 
-export interface RuntimeLock { harnessRevision: string; harnessTree: string; rustToolchain: string; leanToolchain: string; packages: { name: string; type: string; rev?: string }[] }
+export interface RuntimeLock { dockerImages?: { core: string }; harnessRevision: string; harnessTree: string; rustToolchain: string; leanToolchain: string; packages: { name: string; type: string; rev?: string }[] }
 export function installProfile(storage: string, lock: RuntimeLock, core = false) {
   if (!/^[a-f0-9]{40}$/.test(lock.harnessRevision) || !/^[a-f0-9]{40}$/.test(lock.harnessTree) || !/^\d+\.\d+\.\d+$/.test(lock.rustToolchain) || !/^leanprover\/lean4:v4\.\d+\.\d+(?:-rc\d+)?$/.test(lock.leanToolchain)) throw new Error('Invalid bundled runtime lock.');
   const root = path.join(storage, 'runtimes', lock.harnessTree + (core ? '-core' : ''));

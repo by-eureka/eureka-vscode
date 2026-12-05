@@ -49,5 +49,9 @@
       "type": "git",
       "rev": "c24fe6078c630e89b489bffe59b3e20ac30d12c8"
     }
-  ]
+  ],
+  "dockerImages": {
+    "core": "ghcr.io/by-eureka/eureka-vscode-runtime@sha256:7da6fef326d4b1f35e14edb060c3f892001c462c2e01b75ed695e3153956c4de"
+  },
+  "dockerSourceCommit": "b9803364e380611ed704dccfe3bac1596e5123ce"
 }
