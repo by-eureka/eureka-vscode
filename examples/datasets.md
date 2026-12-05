@@ -1,9 +1,6 @@
 # Dataset playground
 
-On gb10, open `/home/debargha/eureka-local-demo/EurekaExamples.code-workspace`
-in the Remote SSH window. After installing the new extension, run
-**Developer: Reload Window**. Keep **Editor: Code Lens** enabled and wait for
-Lean to finish loading imports.
+Use these exercises to try Eureka on Mathlib or Aeneas projects. First [prepare the datasets](#recreate-the-exercises) on the extension host. Open the generated `EurekaExamples.code-workspace` or its parent demo folder. For CodeLens, enable **Editor: Code Lens** and wait for Lean to finish loading imports.
 
 | Project | Open | Starter target | Runtime |
 | --- | --- | --- | --- |
@@ -31,13 +28,6 @@ For notes, keep a Lean file from the destination project active and run
 or your own Markdown, text or LaTeX files. StochBench outputs can go under
 `Proofs/FormalizedNotes`. Review the proposed modules before accepting them.
 
-The gb10 host settings select `eureka-lean:dev` with
-`/home/debargha/eureka-dev/lean-packages-dev` for the original demo and StochBench,
-and `eureka-lean:aegis` with `/home/debargha/eureka-aegis/lean-packages-aegis`
-for the LeetCode projects. These are host-specific settings, not portable project
-configuration. The root demo now also has a matching Mathlib dependency for its
-older convenience files. Prefer the separate project files in the table.
-
 ## Recreate the exercises
 
 The script fetches pinned sources and preserves existing files. It requires
@@ -60,7 +50,7 @@ The LeetCode template must pin Aeneas
 subdirectory) and matching transitive dependencies. After reviewing the imported
 sources, run `lake build Aegis.AddDigits.Code.Funs` in add-digits and
 `lake build Aegis.Reverse.Code.Funs` in reverse-integer. Configure matching
-`eureka.projectRuntimes` entries as described in the extension README.
+`eureka.projectRuntimes` entries in [runtime setup](../docs/setup.md#select-a-runtime-per-project).
 
 Sources:
 

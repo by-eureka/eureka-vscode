@@ -1,8 +1,6 @@
 # Preview security review
 
-A separate reviewer examined the extension, installer, and controller boundary.
-The first implementation had security defects and should not be distributed.
-This branch addresses the following findings before distribution as a preview.
+For decisions about trusting a project, sharing a trace or accepting a proof, start with [trust boundaries and remaining limits](#trust-boundaries-and-remaining-limits). For the role of the Docker socket and the verifier container, see [Docker execution](#docker-execution-on-macos). The sections below record findings and fixes from the preview reviews.
 
 | Finding | Severity | Change |
 | --- | --- | --- |
@@ -136,10 +134,7 @@ missing tools, end-user permission/relogin flows, and a real user-driven review
 with the Lean extension installed. This review is not a proof of security or a
 claim that accepted Lean source is safe to execute.
 
-The installed production dependency audit reports no known advisories. The dev
-packaging tools currently report three moderate transitive glob/minimatch
-advisories; `npm audit fix` does not resolve them within the current dependency
-constraints. Those development dependencies are excluded from the VSIX.
+The preview audit found no advisories in the shipped npm dependency and three moderate findings in the build-time packaging tools. See the [packaging dependency issue](https://github.com/by-eureka/eureka-vscode/issues/6) for follow-up and rerun `npm audit --omit=dev` against the lockfile for the version you plan to distribute.
 
 ## Docker execution on macOS
 
