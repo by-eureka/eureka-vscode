@@ -1,0 +1,7 @@
+{
+  "all": true,
+  "src": ["dist/src", "media"],
+  "include": ["dist/src/**/*.js", "src/**/*.ts", "media/dashboard.js"],
+  "reporter": ["text", "json-summary", "lcovonly"],
+  "exclude-after-remap": true
+}

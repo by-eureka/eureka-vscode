@@ -6,6 +6,8 @@ on:
 permissions:
   contents: read
 jobs:
+  harness-contract:
+    uses: ./.github/workflows/harness-contract.yml
   vscode:
     runs-on: ubuntu-24.04
     steps:
@@ -18,7 +20,17 @@ jobs:
           cache: npm
           cache-dependency-path: package-lock.json
       - run: npm ci
-      - run: npm test
+      - run: npm run test:coverage
+      - name: Require full coverage of candidate receipts
+        run: npx --no-install c8 check-coverage --100 --include=src/candidate.ts --include=dist/src/candidate.js
+      - name: Upload TypeScript and dashboard unit coverage
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: extension-unit-coverage
+          path: |
+            coverage/coverage-summary.json
+            coverage/lcov.info
+          if-no-files-found: error
       - run: node test/native-owner.cjs
       - run: npm run package -- linux
       - name: Test the installed VSIX on the minimum and current VS Code
@@ -112,7 +124,7 @@ jobs:
           python3 -m unittest discover -s harness/tests -p 'test_*.py'
   checks:
     if: always()
-    needs: [vscode, vscode-macos, docker-runtime, regression]
+    needs: [harness-contract, vscode, vscode-macos, docker-runtime, regression]
     runs-on: ubuntu-24.04
     steps:
       - name: Require the plugin and runtime checks

@@ -6,3 +6,4 @@ build-info.json
 node_modules/
 __pycache__/
 .DS_Store
+coverage/

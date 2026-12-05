@@ -44,3 +44,9 @@ When updating upstream, use a fresh checkout. Remove patch changes already prese
 4. After public qualification succeeds, the `release` environment reviewer can approve the commit-named GitHub prerelease. It includes the exact VSIX files, demo project, checksums, build information and attestations. A fresh runner repeats the public download and proof check. If that check fails, direct testers to the preceding known-good build and fix the failure through `dev`.
 
 Development continues during the hold. Marketplace and Open VSX publication require publisher identities and a separately approved release version.
+
+## Test a harness or receipt change
+
+Run `npm run test:coverage` for the host-side unit suite. The report covers TypeScript and the dashboard JavaScript, including files the suite never loads. CI checks candidate receipts for complete line, branch and function coverage. Installed-editor and real runtime tests run separately.
+
+After compiling, run `node test/workflow-contract.cjs /path/to/eureka` against a harness checkout with the v1 workflow contract. PRs use the pinned contract revision. The nightly job reads harness `dev` to catch workflow changes while the packaged runtime stays pinned.

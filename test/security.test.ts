@@ -22,6 +22,16 @@ test('candidate receipts reject modified bytes and absent receipts never certify
   assert.throws(() => checkCandidateReceipt(receipt, [{ ...sources[0], text: 'changed' }]), /changed/);
   assert.ok(reviewDocumentName('Demo/Proof.lean').endsWith('.txt'));
 });
+test('receipt checks account for each captured file exactly once in any order', () => {
+  const first = { file: 'A.lean', text: 'theorem a : True := trivial' };
+  const second = { file: 'B.lean', text: 'theorem b : True := trivial' };
+  const receipt = candidateReceipt('verified', [first, second]);
+  assert.equal(checkCandidateReceipt(receipt, [second, first]), true);
+  assert.throws(() => checkCandidateReceipt(receipt, [first]), /changed/);
+  assert.throws(() => checkCandidateReceipt(receipt, [first, first]), /changed/);
+  assert.throws(() => checkCandidateReceipt(receipt, [first, { ...second, file: 'C.lean' }]), /changed/);
+  assert.equal(checkCandidateReceipt(candidateReceipt('reported', [first]), [first]), false);
+});
 test('hostile trace bounds retained records, agent count, nested data and historical pages', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'eureka-trace-limit-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
