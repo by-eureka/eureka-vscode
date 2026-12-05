@@ -27,7 +27,7 @@ RUN test -n "$BEAM_REV" && git init /opt/beam-source && cd /opt/beam-source && \
 FROM ubuntu:24.04 AS core
 ARG LEAN_VERSION=4.35.0
 ARG EUREKA_REVISION=development
-LABEL org.opencontainers.image.source="https://github.com/by-eureka/eureka" org.opencontainers.image.revision=$EUREKA_REVISION io.eureka.runtime="1" io.eureka.profile="core"
+LABEL org.opencontainers.image.source="https://github.com/by-eureka/eureka-vscode" org.opencontainers.image.revision=$EUREKA_REVISION io.eureka.runtime="1" io.eureka.profile="core"
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git python3 curl libc6-dev libgmp10 libuv1t64 ripgrep procps bubblewrap docker.io elan tzdata && rm -rf /var/lib/apt/lists/*
 COPY --from=sdk /opt/lean /opt/lean
 COPY --from=sdk /opt/beam-source/skills/lean-beam /opt/eureka/lean-beam/skills/lean-beam
@@ -35,6 +35,7 @@ COPY --from=rust-build /source/harness/target/release/harness /opt/eureka/harnes
 COPY harness/deploy/verifier-seccomp.json /opt/eureka/verifier-seccomp.json
 COPY harness/deploy/SECCOMP-LICENSE /opt/eureka/licenses/SECCOMP-LICENSE
 COPY third_party /opt/eureka/licenses/third_party
+COPY harness/workflows/LICENSE /opt/eureka/licenses/workflows-LICENSE
 COPY harness/deploy/controller.py /opt/eureka/controller.py
 COPY harness/deploy/preflight.py /opt/eureka/preflight.py
 COPY examples/core /opt/eureka/selftest

@@ -15,3 +15,9 @@ scripts/test-host.cjs
 scripts/test-lean-host.cjs
 scripts/prepare-demo-datasets.py
 .vscode-test/**
+.github/**
+CONTRIBUTING.md
+runtime/**
+!runtime/harness.patch
+scripts/ci-bubblewrap.sh
+scripts/build-docker-runtime.sh

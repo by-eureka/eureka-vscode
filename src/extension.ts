@@ -401,7 +401,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
       const env = Object.fromEntries(Object.entries(controllerEnv(undefined)).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
       const task = new vscode.Task({ type: 'eureka-setup', id: setupId }, vscode.TaskScope.Global, 'Set up Eureka runtime', 'Eureka', new vscode.ProcessExecution('/bin/bash', [
         vscode.Uri.joinPath(this.context.extensionUri, 'scripts/setup-linux.sh').fsPath,
-        '--root', profile.root, '--revision', lock.harnessRevision, '--rust', lock.rustToolchain,
+        '--root', profile.root, '--revision', lock.harnessTree, '--rust', lock.rustToolchain,
         '--lean', lock.leanToolchain, '--image', profile.image, ...(mode.mode === 'system' ? ['--allow-system'] : []),
       ], { env }));
       task.presentationOptions = { reveal: vscode.TaskRevealKind.Always, panel: vscode.TaskPanelKind.Dedicated, focus: true, clear: false };
@@ -414,7 +414,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
       }
       const receipt = path.join(profile.root, 'ready.json');
       const ready = JSON.parse(await fs.readFile(receipt, 'utf8'));
-      if (ready.revision !== lock.harnessRevision || ready.source !== profile.source || ready.packages !== profile.packages || ready.image !== profile.image) throw new Error('Setup completion record does not match the selected runtime.');
+      if (ready.revision !== lock.harnessTree || ready.source !== profile.source || ready.packages !== profile.packages || ready.image !== profile.image) throw new Error('Setup completion record does not match the selected runtime.');
       const config = vscode.workspace.getConfiguration('eureka');
       for (const [key, value] of Object.entries({ harnessPath: profile.source, packagesPath: profile.packages, image: profile.image })) await config.update(key, value, vscode.ConfigurationTarget.Global);
       await this.runtime(this.settings());
@@ -425,8 +425,8 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
   private async setupDocker() {
     await dockerAvailable();
     const selected = await vscode.window.showQuickPick([
-      { label: 'Lean core', description: 'Download the prebuilt runtime for projects without external packages.', image: 'ghcr.io/by-eureka/eureka-runtime:0.1.0-core' },
-      { label: 'Mathlib', description: 'Download the pinned Lean/Mathlib runtime. Larger download.', image: 'ghcr.io/by-eureka/eureka-runtime:0.1.0-mathlib' },
+      { label: 'Lean core', description: 'Download the prebuilt runtime for projects without external packages.', image: 'ghcr.io/by-eureka/eureka-vscode-runtime:0.1.0-core' },
+      { label: 'Mathlib', description: 'Download the pinned Lean/Mathlib runtime. Larger download.', image: 'ghcr.io/by-eureka/eureka-vscode-runtime:0.1.0-mathlib' },
       { label: 'Use an existing runtime image', description: 'A locally built or already downloaded Eureka runtime.', image: '' },
     ], { title: 'Eureka: Choose a Docker Runtime', placeHolder: 'Docker manages the runtime. No Rust or Linux VM setup is needed.' });
     if (!selected) return false;

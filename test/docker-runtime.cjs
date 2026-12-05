@@ -20,7 +20,7 @@ async function main() {
   await verifyDockerRuntime(runtime, storage);
   console.log('PASS image preflight and independent verification');
   const project = path.join(storage, 'project');
-  await fs.cp(path.resolve(__dirname, '../../../examples/core'), project, { recursive: true, errorOnExist: true, force: false });
+  await fs.cp(path.resolve(__dirname, 'fixtures/core'), project, { recursive: true, errorOnExist: true, force: false });
   const original = await fs.readFile(path.join(project, 'Proofs/Solution.lean'), 'utf8');
   const proof = 'theorem add_comm_nat (a b : Nat) : a + b = b + a := Nat.add_comm a b\n\ntheorem two_mul_eq (n : Nat) : 2 * n = n + n := Nat.two_mul n\n';
   let mode = 'prove', requests = 0;

@@ -5,13 +5,13 @@ own model endpoint. Inspect the live agent timeline, tool arguments and outputs,
 Lean diagnostics, token plots, requests, and provider-visible reasoning. Review
 candidate diffs, accept and save changes, and undo them from the same view.
 
-This extension wraps the **dev** harness and preserves project toolchain pins.
+This repository owns the extension, installer and Docker Desktop runtime. The managed build uses a pinned [Eureka harness](https://github.com/by-eureka/eureka) and preserves project toolchain pins. See [the development guide](CONTRIBUTING.md) for the runtime source and build process.
 It reuses the trajectory logic from [eureka-web](https://github.com/by-eureka/eureka-web)
 (see [THIRD_PARTY.md](THIRD_PARTY.md)).
 
 ## Install
 
-Preview packages are built under the `by-eureka/eureka` GitHub repository.
+Preview packages are built under the `by-eureka/eureka-vscode` GitHub repository.
 The extension stays at `0.1.0` during unreleased development. Identify preview
 builds by their source commit and checksum in `build-info.json` and `SHA256SUMS`;
 building or installing a VSIX does not publish a release.
@@ -31,16 +31,15 @@ in desktop VS Code. The assistant, Lean editor, run history and candidate review
 use your Mac workspace.
 
 Install and start Docker Desktop, then choose **Eureka: Set Up Local Runtime**.
-The extension downloads a prebuilt **Lean core** or **Mathlib** runtime, validates
+Once published, the **Lean core** and **Mathlib** download choices fetch a prebuilt runtime. Setup validates
 its toolchain and dependency pins, and independently verifies a sample proof.
 No local Rust build, elan installation for Eureka, or separate VM setup is needed.
 The Lean editor continues to use the project's normal local Lean installation.
 
-During development, build an image with `bash scripts/build-docker-runtime.sh core`
+For the current source preview, build an image with `bash scripts/build-docker-runtime.sh core`
 from the repository root, then select **Use an existing runtime image** and enter
-`eureka-runtime:dev-core`. Published profiles use `ghcr.io/by-eureka/eureka-runtime`;
-core previews are published by CI after integration into dev, with other profiles
-selected through the image workflow. A preview tag is resolved
+`eureka-vscode-runtime:dev-core`. Published profiles use `ghcr.io/by-eureka/eureka-vscode-runtime`;
+maintainers can publish tested profiles using the manual runtime image workflow. A preview tag is resolved
 to an immutable image ID before setup/run. The extension remains version 0.1.0.
 
 The controller is trusted with the selected API key and Docker access. Each
@@ -78,7 +77,8 @@ the window after replacing an earlier preview.
 To build the packages yourself on macOS or Linux, use Node 22.13+:
 
 ```sh
-cd extensions/vscode
+git clone https://github.com/by-eureka/eureka-vscode.git
+cd eureka-vscode
 npm ci
 npm test
 npm run package
@@ -132,7 +132,7 @@ The installer is a source-build preview; published prebuilt harness binaries
 would remove Rust from the normal end-user setup path.
 
 For manual setup, prepare a separate Eureka dev checkout following the
-[runtime guide](../../harness/deploy/README.md). Build the harness and initialize
+[runtime guide](https://github.com/by-eureka/eureka/blob/8087d82de4e124807ff24c0a17f5f9cb15102f79/harness/deploy/README.md). Build the harness and initialize
 its `lean-beam` submodule. Set these VS Code user settings:
 
 ```json

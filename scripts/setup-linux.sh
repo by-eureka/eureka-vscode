@@ -111,17 +111,7 @@ docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-
 rm -rf -- "$probe"
 
 source_dir="$install_root/source"
-if [ ! -d "$source_dir/.git" ]; then
-  [ ! -e "$source_dir" ] || fail 'An incomplete source directory exists. Inspect it before retrying.'
-  stage 'Fetching the pinned Eureka harness'
-  git init "$setup_tmp/source"
-  git -C "$setup_tmp/source" remote add origin https://github.com/by-eureka/eureka.git
-  git -C "$setup_tmp/source" fetch --depth=1 origin "$revision"
-  git -C "$setup_tmp/source" checkout --detach FETCH_HEAD
-  mv "$setup_tmp/source" "$source_dir"
-fi
-[ "$(git -C "$source_dir" rev-parse HEAD)" = "$revision" ] || fail 'Managed checkout revision changed; refusing to overwrite it.'
-[ -z "$(git -C "$source_dir" status --porcelain --untracked-files=no)" ] || fail 'Managed checkout has local edits; refusing to overwrite it.'
+python3 "$(dirname "$0")/prepare-harness.py" "$source_dir" --expect-tree "$revision"
 git -C "$source_dir" submodule update --init --recursive
 [ "$(cat "$source_dir/examples/simple/lean-toolchain")" = "$lean_toolchain" ] || fail 'Bundled Lean lock differs from the fetched harness.'
 

@@ -1,0 +1,101 @@
+name: tests
+on:
+  pull_request:
+  push:
+    branches: [dev]
+permissions:
+  contents: read
+jobs:
+  vscode:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - run: npm test
+      - name: Check native VS Code interactions
+        run: xvfb-run -a npm run test:host
+      - run: npm run package -- linux
+      - name: Check the installer from the packaged extension
+        run: |
+          sha256sum --check SHA256SUMS
+          unzip -q *-linux-x64.vsix -d "$RUNNER_TEMP/installed"
+          python3 "$RUNNER_TEMP/installed/extension/scripts/prepare-harness.py" "$RUNNER_TEMP/installed-source"
+      - name: Upload Linux extension preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: eureka-vscode-linux-${{ github.sha }}
+          path: |
+            *-linux-*.vsix
+            SHA256SUMS
+            build-info.json
+          if-no-files-found: error
+          retention-days: 30
+  vscode-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run test:host
+      - run: npm run package -- darwin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: eureka-vscode-darwin-${{ github.sha }}
+          path: |
+            *-darwin-*.vsix
+            SHA256SUMS
+            build-info.json
+          if-no-files-found: error
+          retention-days: 30
+  docker-runtime:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build and exercise the containerized controller and verifier
+        env:
+          IMAGE: eureka-vscode-runtime:ci-core
+          EUREKA_TEST_IMAGE: eureka-vscode-runtime:ci-core
+          EUREKA_TEST_DOCKER_STORAGE: ${{ runner.temp }}/eureka-docker-test
+        run: |
+          bash scripts/ci-bubblewrap.sh
+          bash scripts/build-docker-runtime.sh core
+          npm ci
+          npm run compile
+          node test/docker-runtime.cjs
+  regression:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Prepare the pinned controller and run its regressions
+        run: |
+          python3 scripts/prepare-harness.py "$RUNNER_TEMP/controller"
+          cd "$RUNNER_TEMP/controller"
+          cargo fmt --manifest-path harness/Cargo.toml --check
+          cargo test --locked --manifest-path harness/Cargo.toml --lib --bin harness --test responses
+          cargo test --locked --manifest-path worktrees/Cargo.toml
+          python3 -m unittest discover -s harness/tests -p 'test_*.py'
+  checks:
+    if: always()
+    needs: [vscode, vscode-macos, docker-runtime, regression]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require the plugin and runtime checks
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: jq -e 'all(. == "success")' <<< "$RESULTS"

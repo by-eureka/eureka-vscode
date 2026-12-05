@@ -1,0 +1,557 @@
+diff --git a/harness/src/agent.rs b/harness/src/agent.rs
+index 2d4e6be4a0a0c723b90af80fee6aa20a1dec8a4a..3da30d8185c8c146af41f73e98ea367247d00f61 100644
+--- a/harness/src/agent.rs
++++ b/harness/src/agent.rs
+@@ -19,7 +19,7 @@ use std::time::Instant;
+ 
+ #[derive(Clone, Debug)]
+ pub struct AgentConfig {
+-    /// HTTP retries within a turn don't count against this.
++    /// Zero means unlimited. HTTP retries and compactions don't consume turns.
+     pub max_turns: usize,
+     pub cache_dir: Option<PathBuf>,
+     pub capture_requests: bool,
+@@ -90,7 +90,7 @@ async fn run_loop(
+     let mut compactions = 0;
+     let mut compacted_since_response = false;
+ 
+-    'turns: while outcome.turns < config.max_turns {
++    'turns: while config.max_turns == 0 || outcome.turns < config.max_turns {
+         if ctx.stop.is_cancelled() {
+             outcome.termination = "cancelled".into();
+             break;
+diff --git a/harness/src/docker_runtime.rs b/harness/src/docker_runtime.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..7dd3ec7b9ade31c7053466c46a88da77007cc5ae
+--- /dev/null
++++ b/harness/src/docker_runtime.rs
+@@ -0,0 +1,137 @@
++//! Trusted Docker orchestration; agent/verifier containers never get the daemon.
++use std::path::Path;
++use std::process::Command;
++
++#[derive(Clone, Debug)]
++pub struct DockerVerifier {
++    pub image: String,
++    pub packages_volume: String,
++    pub memory_mib: u64,
++    pub cpus: f32,
++}
++
++pub fn valid_volume(value: &str) -> bool {
++    !value.is_empty()
++        && value
++            .bytes()
++            .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
++}
++
++pub fn packages_mount(volume: &str, target: &Path) -> std::io::Result<String> {
++    if !valid_volume(volume) || target.to_string_lossy().contains([',', '\n', '\r']) {
++        return Err(std::io::Error::other("invalid Docker packages mount"));
++    }
++    Ok(format!(
++        "type=volume,source={volume},target={},readonly,volume-nocopy",
++        target.display()
++    ))
++}
++
++pub fn owner_label() -> Option<String> {
++    std::env::var("EUREKA_DOCKER_OWNER")
++        .ok()
++        .filter(|s| valid_volume(s))
++        .map(|s| format!("eureka.controller={s}"))
++}
++
++impl DockerVerifier {
++    pub fn command(
++        &self,
++        root: &Path,
++        reference: Option<&Path>,
++        timeout: std::time::Duration,
++    ) -> std::io::Result<Command> {
++        use std::os::unix::fs::MetadataExt;
++        let root = root.canonicalize()?;
++        let meta = root.metadata()?;
++        if meta.uid() == 0 {
++            return Err(std::io::Error::other(
++                "Docker verification requires a non-root controller user",
++            ));
++        }
++        std::fs::create_dir_all(root.join(".lake/packages"))?;
++        let mut command = Command::new("docker");
++        command
++            .args([
++                "run",
++                "--rm",
++                "--init",
++                "--network",
++                "none",
++                "--read-only",
++                "--cap-drop",
++                "ALL",
++                "--security-opt",
++                "no-new-privileges",
++                "--security-opt",
++                "seccomp=/opt/eureka/verifier-seccomp.json",
++                // Lake uses unprivileged user namespaces. Keep seccomp enabled;
++                // allow the namespace operations without granting host capabilities.
++                "--security-opt",
++                "apparmor=unconfined",
++                // Docker's masked proc submounts prevent an unprivileged nested
++                // PID namespace from mounting its own procfs. The verifier has no
++                // capabilities and uses a non-root UID; Lake creates its own /proc.
++                "--security-opt",
++                "systempaths=unconfined",
++                "--pids-limit",
++                "512",
++                "--tmpfs",
++                "/tmp:rw,size=2g",
++            ])
++            .args([
++                "--memory",
++                &format!("{}m", self.memory_mib),
++                "--cpus",
++                &self.cpus.to_string(),
++            ])
++            .args(["--user", &format!("{}:{}", meta.uid(), meta.gid())])
++            .args(["-e", "HOME=/tmp", "-e", "ELAN_HOME=/opt/elan"]);
++        if let Some(label) = owner_label() {
++            command.args(["--label", &label]);
++        }
++        for (source, readonly) in
++            std::iter::once((root.as_path(), false)).chain(reference.map(|p| (p, true)))
++        {
++            let source = source.to_string_lossy();
++            if source.contains([',', '\n', '\r']) {
++                return Err(std::io::Error::other("unsupported Docker bind path"));
++            }
++            command.args([
++                "--mount",
++                &format!(
++                    "type=bind,source={source},target={source}{}",
++                    if readonly { ",readonly" } else { "" }
++                ),
++            ]);
++        }
++        command.arg("--mount").arg(packages_mount(
++            &self.packages_volume,
++            &root.join(".lake/packages"),
++        )?);
++        command.arg("--workdir").arg(&root).args([
++            "--entrypoint",
++            "/usr/bin/timeout",
++            &self.image,
++            "--signal=KILL",
++            "--kill-after=5",
++            &timeout.as_secs().max(1).to_string(),
++        ]);
++        Ok(command)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn dependencies_cannot_inject_mount_options() {
++        assert!(
++            packages_mount("eureka-packages-abc", Path::new("/work/.lake/packages"))
++                .unwrap()
++                .contains("readonly,volume-nocopy")
++        );
++        assert!(packages_mount("safe,target=/", Path::new("/work")).is_err());
++        assert!(packages_mount("safe", Path::new("/work,bind-propagation=shared")).is_err());
++    }
++}
+diff --git a/harness/src/lib.rs b/harness/src/lib.rs
+index 68461d468382d076551bb92eaec2e159960d0244..53db92752ae056a2f61e358a5fa5a69b5f504277 100644
+--- a/harness/src/lib.rs
++++ b/harness/src/lib.rs
+@@ -17,6 +17,7 @@
+ pub mod agent;
+ pub mod beam;
+ mod compaction;
++pub mod docker_runtime;
+ pub mod lean_text;
+ pub mod prompt;
+ pub mod responses;
+diff --git a/harness/src/main.rs b/harness/src/main.rs
+index a704eee29e91a0a51640e1f3bc744eba6e4ececf..dabd50d27b657ea647ea84f567f73c0891da38da 100644
+--- a/harness/src/main.rs
++++ b/harness/src/main.rs
+@@ -45,6 +45,12 @@ struct Cli {
+     /// Image containing the Lean SDK and native Beam runtime.
+     #[arg(long, default_value = "eureka-lean:dev")]
+     image: String,
++    /// Run the independent verifier in the selected Docker image (no host systemd).
++    #[arg(long, requires = "packages_volume", conflicts_with = "tapis_backend")]
++    docker_verifier: bool,
++    /// Trusted prepared-package volume, shared read-only with each container.
++    #[arg(long, requires = "docker_verifier")]
++    packages_volume: Option<String>,
+     /// Execute attempts in TACC Pods using the supplied trusted scripts/tapis-pod.py.
+     #[arg(long)]
+     tapis_backend: Option<PathBuf>,
+@@ -76,8 +82,12 @@ struct Cli {
+     /// Reasoning effort: low, high, max.
+     #[arg(long, default_value = "high")]
+     effort: String,
++    /// Model turns per attempt (0 means unlimited).
+     #[arg(long, default_value_t = 60)]
+     max_turns: usize,
++    /// Remove the turn limit; continue until completion, cancellation or error.
++    #[arg(long, conflicts_with = "max_turns")]
++    unlimited_turns: bool,
+     /// Output token cap per model turn (reasoning included).
+     #[arg(long, default_value_t = 32_768)]
+     max_output_tokens: u32,
+@@ -179,6 +189,19 @@ async fn main() -> Result<()> {
+     runtime::validate_packages(&template, &packages)?;
+     let mut verifier = verify::LeanVerifier::from_template(&template)?;
+     verifier.deps = Some(packages.clone());
++    if cli.docker_verifier {
++        let volume = cli.packages_volume.as_ref().expect("clap requires volume");
++        anyhow::ensure!(
++            harness::docker_runtime::valid_volume(volume),
++            "invalid packages volume"
++        );
++        verifier.docker = Some(harness::docker_runtime::DockerVerifier {
++            image: runtime::validate_image(&cli.image, &template).await?,
++            packages_volume: volume.clone(),
++            memory_mib: cli.memory_mib,
++            cpus: cli.cpus,
++        });
++    }
+     let (primary, additional) =
+         proof_files::scope(&template, cli.target.as_deref(), &verifier.challenge_path())?;
+     let multi = !additional.is_empty();
+@@ -281,6 +304,7 @@ async fn main() -> Result<()> {
+             tapis,
+             network: cli.network,
+             packages,
++            packages_volume: cli.packages_volume,
+             run_id,
+             memory_mib: cli.memory_mib,
+             cpus: cli.cpus,
+@@ -289,7 +313,11 @@ async fn main() -> Result<()> {
+         },
+         trace: Arc::new(trace::Trace::open(&cli.trace)?),
+         agent: AgentConfig {
+-            max_turns: cli.max_turns,
++            max_turns: if cli.unlimited_turns {
++                0
++            } else {
++                cli.max_turns
++            },
+             cache_dir: cli.cache_dir,
+             capture_requests: cli.capture_requests,
+             dont_give_up: cli.dont_give_up,
+@@ -382,6 +410,28 @@ mod tests {
+     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+     use tokio::net::TcpListener;
+ 
++    #[test]
++    fn unlimited_turns_is_explicit_and_conflicts_with_a_finite_limit() {
++        let base = [
++            "harness",
++            "--template",
++            ".",
++            "--packages",
++            ".",
++            "--store",
++            ".",
++        ];
++        let parsed = Cli::try_parse_from(base.into_iter().chain(["--unlimited-turns"])).unwrap();
++        assert!(parsed.unlimited_turns);
++        assert!(
++            Cli::try_parse_from(
++                base.into_iter()
++                    .chain(["--unlimited-turns", "--max-turns", "20"])
++            )
++            .is_err()
++        );
++    }
++
+     #[test]
+     fn custom_headers_require_an_explicit_destination() {
+         let parsed = Cli::try_parse_from([
+diff --git a/harness/src/responses.rs b/harness/src/responses.rs
+index 4e8b91cd5b0affa9c98ef050dd552d56cede8d90..7c01f02f179295d77cce59e57582eec27aa5cfd1 100644
+--- a/harness/src/responses.rs
++++ b/harness/src/responses.rs
+@@ -251,13 +251,10 @@ impl Client {
+             !bearer_auth || !extra_headers.contains_key(reqwest::header::AUTHORIZATION),
+             "pass --no-bearer-auth to supply an explicit Authorization header"
+         );
+-        // reqwest strips standard credentials on cross-origin redirects, but custom
+-        // gateway headers can have arbitrary names. Send them only to the configured URL.
+-        let mut builder = reqwest::Client::builder();
+-        if !extra_headers.is_empty() {
+-            builder = builder.redirect(reqwest::redirect::Policy::none());
+-        }
+-        let http = builder
++        // Keep credentials, proof text and reasoning on the configured endpoint.
++        // In particular, never follow a provider's HTTPS-to-HTTP downgrade.
++        let http = reqwest::Client::builder()
++            .redirect(reqwest::redirect::Policy::none())
+             .connect_timeout(Duration::from_secs(30))
+             // Also bound silent waits for headers and HTTP error bodies. Each
+             // successful read resets this timer; it is not a total deadline.
+diff --git a/harness/src/sandbox.rs b/harness/src/sandbox.rs
+index 378e5945c12f2fc79c3e85857622fd17369c46f2..61144682146c1168534c78836425530fd34ae1c3 100644
+--- a/harness/src/sandbox.rs
++++ b/harness/src/sandbox.rs
+@@ -30,6 +30,7 @@ pub struct SandboxSpec {
+     pub network: String,
+     /// Host directory holding the image's prepared `.lake/packages`.
+     pub packages: PathBuf,
++    pub packages_volume: Option<String>,
+     /// Labels every container with this run so crashed runs can be pruned.
+     pub run_id: String,
+     pub memory_mib: u64,
+@@ -85,12 +86,23 @@ impl Sandbox {
+             .args(["--cpus", &spec.cpus.to_string()])
+             .args(["--user", &format!("{}:{}", meta.uid(), meta.gid())])
+             .args(["-e", &format!("HOME={HOME}")])
+-            .args(["-v", &format!("{}:{WORK}:rw", root.display())])
+-            .args([
++            .args(["-v", &format!("{}:{WORK}:rw", root.display())]);
++        if let Some(volume) = &spec.packages_volume {
++            cmd.arg("--mount")
++                .arg(crate::docker_runtime::packages_mount(
++                    volume,
++                    Path::new("/work/.lake/packages"),
++                )?);
++        } else {
++            cmd.args([
+                 "-v",
+                 &format!("{}:{WORK}/.lake/packages:ro", packages.display()),
+-            ])
+-            .args(["-w", WORK, "--entrypoint", "sleep", &spec.image, "infinity"]);
++            ]);
++        }
++        if let Some(label) = crate::docker_runtime::owner_label() {
++            cmd.args(["--label", &label]);
++        }
++        cmd.args(["-w", WORK, "--entrypoint", "sleep", &spec.image, "infinity"]);
+         let started = run(cmd).await.context("docker run");
+         let sandbox = Self {
+             name,
+diff --git a/harness/src/verify.rs b/harness/src/verify.rs
+index b5be73c30e5dc9e7a734ad4fc815e5479f88e0d5..445b0b54b9d991caa9d2d205a2c14e7f9cce0511 100644
+--- a/harness/src/verify.rs
++++ b/harness/src/verify.rs
+@@ -21,6 +21,7 @@ pub struct LeanVerifier {
+     pub timeout: Duration,
+     /// Trusted prebuilt dependencies, mounted read-only inside the fresh root.
+     pub deps: Option<PathBuf>,
++    pub docker: Option<crate::docker_runtime::DockerVerifier>,
+ }
+ 
+ #[derive(Deserialize)]
+@@ -246,6 +247,7 @@ impl LeanVerifier {
+             separate_reference: template.join("proof-files.json").is_file(),
+             timeout: Duration::from_secs(1800),
+             deps: None,
++            docker: None,
+         })
+     }
+     /// Build the reference with the *original* imports, even when a challenge
+@@ -283,22 +285,28 @@ impl LeanVerifier {
+         let export = dir.join("challenge.ndjson");
+         let bin = self.lake.parent().expect("validated Lean binary directory");
+         let sdk = bin.parent().expect("Lean SDK root");
+-        let mut command = Command::new("systemd-run");
++        let mut command = if let Some(docker) = &self.docker {
++            docker.command(dir, None, self.timeout)?
++        } else {
++            let mut command = Command::new("systemd-run");
++            command
++                .args([
++                    "--user",
++                    "--wait",
++                    "--pipe",
++                    "--quiet",
++                    "--collect",
++                    "--expand-environment=no",
++                ])
++                .arg(format!(
++                    "--property=RuntimeMaxSec={}",
++                    self.timeout.as_secs()
++                ))
++                .arg("--");
++            command
++        };
+         command
+             .args([
+-                "--user",
+-                "--wait",
+-                "--pipe",
+-                "--quiet",
+-                "--collect",
+-                "--expand-environment=no",
+-            ])
+-            .arg(format!(
+-                "--property=RuntimeMaxSec={}",
+-                self.timeout.as_secs()
+-            ))
+-            .args([
+-                "--",
+                 "bwrap",
+                 "--die-with-parent",
+                 "--new-session",
+@@ -341,7 +349,13 @@ impl LeanVerifier {
+             .arg("--bind")
+             .arg(dir)
+             .arg(dir);
+-        if let Some(deps) = &self.deps {
++        if self.docker.is_some() {
++            // The Docker volume is mounted on the outer scratch root.
++            command
++                .arg("--ro-bind")
++                .arg(dir.join(".lake/packages"))
++                .arg(&packages);
++        } else if let Some(deps) = &self.deps {
+             command.arg("--ro-bind").arg(deps).arg(&packages);
+         }
+         // All positional parameters below are controller-owned. Keep Lake's build
+@@ -382,6 +396,32 @@ impl Verifier for LeanVerifier {
+     }
+ 
+     fn verify(&self, input: &Verification<'_>) -> Result<String, VerifyError> {
++        if let Some(docker) = &self.docker {
++            let reference = if self.separate_reference || input.is_multi_file() {
++                Some(self.reference_export(input.pool())?)
++            } else {
++                None
++            };
++            std::fs::create_dir_all(input.root().join(".lake/packages"))?;
++            let mut command = docker.command(input.root(), reference.as_deref(), self.timeout)?;
++            command
++                .arg(&self.lake)
++                .args(["comparator", "--config", "config.json"]);
++            if let Some(reference) = reference {
++                command.arg("--challenge-from-export").arg(reference);
++            }
++            let output = command.output()?;
++            let stdout = String::from_utf8_lossy(&output.stdout);
++            let stderr = String::from_utf8_lossy(&output.stderr);
++            let report = tail(&format!("{stdout}\n{stderr}"), 1024 * 1024 - 1024);
++            return classify(
++                output.status.success(),
++                &stdout,
++                &stderr,
++                report,
++                &self.solution_module,
++            );
++        }
+         let path = std::env::var("PATH").unwrap_or_default();
+         let mut command = Command::new("systemd-run");
+         command
+diff --git a/harness/tests/lifecycle.py b/harness/tests/lifecycle.py
+index 52fffc44cc2be3001e16bc503d40279754416dca..8cc07942a4c37e190e2bafb653e1d1d22ff38c5e 100644
+--- a/harness/tests/lifecycle.py
++++ b/harness/tests/lifecycle.py
+@@ -596,7 +596,7 @@ class Lifecycle(unittest.TestCase):
+ 
+     def test_long_lived_agent_compacts_twenty_times_and_does_not_give_up(self):
+         # Real HTTP, filesystem snapshots, sandbox and final Lake verifier check.
+-        # Summaries do not reset the lifetime turn budget, file or tool state.
++        # Unlimited turns retain file/tool state across repeated compactions.
+         normal, summaries, overflow = 0, 0, False
+         original = None
+         def respond(body):
+@@ -607,6 +607,8 @@ class Lifecycle(unittest.TestCase):
+                 if summaries > 1:
+                     self.assertIn(f'handoff-{summaries - 1}', json.dumps(body['input']))
+                 return [message(f'handoff-{summaries}: the saved file contains the proof.')]
++            self.assertEqual(body['max_output_tokens'], 300000)
++            self.assertEqual(body['reasoning']['effort'], 'max')
+             if overflow:
+                 overflow = False
+                 return context_error()
+@@ -626,8 +628,10 @@ class Lifecycle(unittest.TestCase):
+                 return [call('submit', {'note': 'complete after twenty compactions'})]
+             return [message('I need to continue working.')]
+         self.server.respond = respond
+-        self.args[self.args.index('--max-turns') + 1] = '2001'
+-        result = self.run_harness('--dont-give-up')
++        index = self.args.index('--max-turns')
++        del self.args[index:index + 2]
++        result = self.run_harness('--unlimited-turns', '--dont-give-up',
++                                  '--max-output-tokens', '300000', '--effort', 'max')
+         self.assertEqual(result.returncode, 0, result.stderr)
+         self.assertEqual((normal, summaries), (2001, 20))
+         row, = self.records()
+@@ -708,6 +712,9 @@ class Lifecycle(unittest.TestCase):
+         self.assertIn('logprobs requested', row['detail'])
+ 
+     def test_stopping_during_compaction_saves_the_current_proof(self):
++        index = self.args.index('--max-turns')
++        del self.args[index:index + 2]
++        self.args.append('--unlimited-turns')
+         waiting, release = threading.Event(), threading.Event()
+         normal = 0
+         def respond(body):
+diff --git a/harness/tests/responses.rs b/harness/tests/responses.rs
+index 75d5e95f17bab7fc725584273e98575186f2a617..4ca49b8f3313726f439860d9b8d913884c9f2370 100644
+--- a/harness/tests/responses.rs
++++ b/harness/tests/responses.rs
+@@ -95,6 +95,32 @@ async fn settle(ready: impl Fn() -> bool) {
+     }
+ }
+ 
++#[tokio::test]
++async fn provider_redirects_are_not_followed() {
++    let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
++    let mut r = Request::start(Duration::from_secs(300)).await;
++    r.socket
++        .write_all(
++            format!(
++                "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{}/redirected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
++                target.local_addr().unwrap()
++            )
++            .as_bytes(),
++        )
++        .await
++        .unwrap();
++    settle(|| r.task.is_finished()).await;
++    let error = (&mut r.task).await.unwrap().unwrap_err().to_string();
++    assert!(error.contains("307"), "{error}");
++    tokio::time::resume();
++    assert!(
++        tokio::time::timeout(Duration::from_millis(50), target.accept())
++            .await
++            .is_err(),
++        "the redirect destination must receive no request"
++    );
++}
++
+ #[tokio::test]
+ async fn active_reasoning_can_exceed_thirty_minutes() {
+     let mut r = Request::start(Duration::from_secs(300)).await;
+diff --git a/harness/tests/sandbox.rs b/harness/tests/sandbox.rs
+index 26a32f634f88994bbd503ad9747d6fcb8d395297..3eed433959d4ef3e52b895475d02c7bc07f9f56c 100644
+--- a/harness/tests/sandbox.rs
++++ b/harness/tests/sandbox.rs
+@@ -48,6 +48,7 @@ impl Fixture {
+             tapis: None,
+             network: self.network.clone(),
+             packages: self.dir.join("packages"),
++            packages_volume: None,
+             run_id: self.network.clone(),
+             memory_mib: 512,
+             cpus: 1.0,
+diff --git a/scripts/run.sh b/scripts/run.sh
+index 023977fe681a10f252a93a178fed9c94387f631c..89ca03bc7ede112225031ef991ca71176f7b839d 100755
+--- a/scripts/run.sh
++++ b/scripts/run.sh
+@@ -8,7 +8,7 @@
+ #   DEEPSEEK_API_KEY       prompted for if neither it nor OPENAI_API_KEY is set
+ #   API_KEY_FILE           read the API key from this file instead
+ #   NO_BEARER_AUTH=true    skip the provider bearer key (also accepts --no-bearer-auth)
+-#   MAX_TURNS              default 200
++#   MAX_TURNS              default 200; 0 means unlimited
+ #   MAX_OUTPUT_TOKENS      default 200000, reasoning included; input plus output
+ #                          must fit the server's context window
+ #   IMAGE                  sandbox image (default: BEAM_IMAGE, eureka-lean:dev)

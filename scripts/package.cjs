@@ -20,4 +20,4 @@ try {
   sourceCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
   sourceDirty = !!execFileSync('git', ['status', '--porcelain', '--', '.'], { cwd: root, encoding: 'utf8' }).trim();
 } catch { /* A source archive may not contain Git metadata. */ }
-fs.writeFileSync(path.join(root, 'build-info.json'), JSON.stringify({ repository: 'by-eureka/eureka', version: manifest.version, artifacts, sourceCommit, sourceDirty }, null, 2) + '\n');
+fs.writeFileSync(path.join(root, 'build-info.json'), JSON.stringify({ repository: 'by-eureka/eureka-vscode', harness: JSON.parse(fs.readFileSync(path.join(root, 'runtime-lock.json'), 'utf8')), version: manifest.version, artifacts, sourceCommit, sourceDirty }, null, 2) + '\n');

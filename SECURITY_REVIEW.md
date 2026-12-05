@@ -161,7 +161,7 @@ and mount operations required by unprivileged Bubblewrap added. They disable
 Docker's AppArmor mount restriction and masked system paths only for that
 container, allowing Lake to mount procfs inside its new PID namespace. Verifiers
 must run as a non-root UID with no capabilities. No host AppArmor or sysctl policy
-is changed. See harness/deploy/verifier-seccomp.md. No container
+is changed. See runtime/verifier-seccomp.md. No container
 requires --privileged or CAP_SYS_ADMIN. The host must support these user namespaces;
 setup fails if the sample verification cannot enforce the boundary.
 

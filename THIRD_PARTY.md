@@ -10,7 +10,7 @@ The trace adapter in `src/trace.ts` ports the following code from
   calls, including collapsed `wait_subagents` polls.
 
 Complete-line tailing and file replacement detection follow
-`harness/trace_report.py` in this repository. The extension keeps the web
+`harness/trace_report.py` in the upstream Eureka harness. The extension keeps the web
 frontend's distinction between an independently verified proof, a report,
 and an unfinished candidate. It also handles reasoning summaries and uses
 request/response paths recorded in events, rather than assuming turn numbers

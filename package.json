@@ -20,8 +20,7 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/by-eureka/eureka.git",
-    "directory": "extensions/vscode"
+    "url": "https://github.com/by-eureka/eureka-vscode.git"
   },
   "main": "./dist/src/extension.js",
   "extensionKind": [
