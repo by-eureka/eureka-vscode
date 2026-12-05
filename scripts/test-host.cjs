@@ -25,12 +25,15 @@ const { runTests, downloadAndUnzipVSCode, resolveCliArgsFromVSCodeExecutablePath
       await fs.cp(fixture, workspace, { recursive: true });
     }
     function launch(phase) {
+      // The multi-file proof test operates the two visible workbench prompts.
+      const workbenchDriver = process.env.EUREKA_PROOF_IMAGE && phase !== 'seed'
+        ? ['--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0'] : [];
       return runTests({
         vscodeExecutablePath: executable,
         extensionDevelopmentPath: path.resolve(__dirname, install ? '../test/driver' : '..'),
         extensionTestsPath: path.resolve(__dirname, '../dist/test/host.js'),
         extensionTestsEnv: { EUREKA_SMOKE_WORKSPACE: workspace, EUREKA_SMOKE_RESULT: result, EUREKA_INSTALLED_ROOT: install ? extensions : '', EUREKA_SMOKE_PROFILE: profile, EUREKA_UPGRADE_PHASE: phase },
-        launchArgs: [workspaceFile, '--user-data-dir=' + path.join(temporary, 'profile'), '--extensions-dir=' + path.join(temporary, 'extensions'), '--disable-workspace-trust', '--skip-welcome', '--skip-release-notes', '--disable-updates', '--disable-gpu', '--no-sandbox'],
+        launchArgs: [workspaceFile, ...workbenchDriver, '--user-data-dir=' + profile, '--extensions-dir=' + extensions, '--disable-workspace-trust', '--skip-welcome', '--skip-release-notes', '--disable-updates', '--disable-gpu', '--no-sandbox'],
       });
     }
     const previous = process.env.EUREKA_UPGRADE_FROM;
