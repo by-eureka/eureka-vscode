@@ -10,7 +10,7 @@ const platforms = process.argv.length === 2 ? ['linux', 'darwin'] : process.argv
 if (!platforms.every(p => p === 'linux' || p === 'darwin')) throw new Error('Expected linux or darwin');
 for (const target of platforms.flatMap(p => [p + '-x64', p + '-arm64'])) {
   const filename = `${manifest.name}-${manifest.version}-${target}.vsix`;
-  execFileSync(process.execPath, [path.join(root, 'node_modules/@vscode/vsce/vsce'), 'package', '--target', target, '--out', filename, '--skip-license'], { cwd: root, stdio: 'inherit' });
+  execFileSync(process.execPath, [path.join(root, 'node_modules/@vscode/vsce/vsce'), 'package', '--target', target, '--out', filename], { cwd: root, stdio: 'inherit' });
   const sha256 = crypto.createHash('sha256').update(fs.readFileSync(path.join(root, filename))).digest('hex');
   artifacts.push({ target, filename, sha256 });
 }

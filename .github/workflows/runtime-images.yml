@@ -5,7 +5,7 @@ on:
       profile:
         description: Prepared runtime profile
         type: choice
-        options: [core, mathlib]
+        options: [core]
         default: core
       publish:
         description: Publish the tested images to GHCR
@@ -15,6 +15,7 @@ permissions:
   contents: read
 jobs:
   build:
+    if: github.ref == 'refs/heads/dev'
     strategy:
       fail-fast: false
       matrix:
@@ -77,5 +78,5 @@ jobs:
           REVISION: ${{ github.sha }}
           PROFILE: ${{ inputs.profile || 'core' }}
         run: |
-          docker buildx imagetools create --tag "$IMAGE:$REVISION-$PROFILE" --tag "$IMAGE:0.1.0-$PROFILE" \
+          docker buildx imagetools create --tag "$IMAGE:$REVISION-$PROFILE" \
             "$IMAGE:$REVISION-$PROFILE-amd64" "$IMAGE:$REVISION-$PROFILE-arm64"

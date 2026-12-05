@@ -3,13 +3,14 @@ import * as vscode from 'vscode';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import { activate, deactivate } from '../src/extension';
+import { installedProof } from './installedProof';
 import { randomUUID } from 'node:crypto';
 import { rememberRunDeletion } from '../src/runHistory';
 import { candidateReceipt } from '../src/candidate';
 export async function run() {
   const extension = vscode.extensions.getExtension('by-eureka.eureka-lean');
   assert.ok(extension, 'Extension is discovered from the installable manifest');
+  if (process.env.EUREKA_INSTALLED_ROOT) assert.equal(path.dirname(await fs.realpath(extension.extensionPath)), await fs.realpath(process.env.EUREKA_INSTALLED_ROOT), 'Extension must load from the isolated installation');
   await extension.activate();
   assert.ok(extension.isActive, 'Extension activates');
   const commands = await vscode.commands.getCommands(true);
@@ -20,10 +21,12 @@ export async function run() {
   await vscode.commands.executeCommand('eureka.openDashboard');
   for (let n = 0; n < 100 && !vscode.window.tabGroups.all.flatMap(g => g.tabs).some(tab => tab.label === 'Eureka · Lean workflows'); n++) await new Promise(resolve => setTimeout(resolve, 50));
   assert.equal(vscode.window.tabGroups.all.flatMap(g => g.tabs).filter(tab => tab.label === 'Eureka · Lean workflows').length, 1, 'Dashboard opens');
+  if (process.env.EUREKA_PROOF_IMAGE) await installedProof(process.env.EUREKA_SMOKE_WORKSPACE!, process.env.EUREKA_PROOF_IMAGE);
   if (process.env.EUREKA_SMOKE_WORKSPACE) await reviewLifecycle(extension.extensionUri, process.env.EUREKA_SMOKE_WORKSPACE);
   if (process.env.EUREKA_SMOKE_RESULT) await fs.writeFile(process.env.EUREKA_SMOKE_RESULT, 'PASS: activation, native sidebar, commands, code actions/lenses, plaintext review, accept/save, undo, discard, save-participant protection, path replacement, and newer-edit protection\n');
 }
 async function reviewLifecycle(extensionUri: vscode.Uri, root: string) {
+  const { activate, deactivate } = require(path.join(extensionUri.fsPath, 'dist/src/extension.js')) as typeof import('../src/extension');
   assert.equal(vscode.workspace.workspaceFolders?.[0].uri.fsPath, root, 'Only the isolated test workspace may be mutated');
   const before = 'theorem demo : True := by\n  sorry\n';
   const after = 'theorem demo : True := by\n  trivial\n';
@@ -157,6 +160,13 @@ async function reviewLifecycle(extensionUri: vscode.Uri, root: string) {
     const resetBatch = new vscode.WorkspaceEdit(); resetBatch.replace(edited.uri, new vscode.Range(edited.positionAt(0), edited.positionAt(edited.getText().length)), after);
     await vscode.workspace.applyEdit(resetBatch); await edited.save(); await vscode.commands.executeCommand('eureka.undoReviewedChanges');
     for (const file of batchFiles) assert.equal(await fs.stat(path.join(root, file)).catch(() => null), null, 'Unmodified batch can be undone');
+    await deactivate();
+    const other = path.join(path.dirname(root), 'closed-project');
+    await fs.mkdir(other); await fs.writeFile(path.join(other, 'Demo.lean'), before);
+    storage.set('runs', [{ ...noteRun, id: 'closed', root: other, files: ['Demo.lean'], newFiles: [], receipts: undefined }]); activate(context);
+    await vscode.commands.executeCommand('eureka.reviewChanges');
+    await vscode.commands.executeCommand('eureka.applyReviewedChanges');
+    assert.equal(await fs.readFile(path.join(other, 'Demo.lean'), 'utf8'), before, 'A saved run cannot edit a closed project');
     await deactivate();
     const history = Array.from({ length: 150 }, (_, i) => ({ ...noteRun, id: randomUUID(), started: i }));
     storage.set('runs', history); activate(context); await deactivate();

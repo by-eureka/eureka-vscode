@@ -16,9 +16,8 @@ and an unfinished candidate. It also handles reasoning summaries and uses
 request/response paths recorded in events, rather than assuming turn numbers
 remain equal to request numbers after compaction.
 
-The user requested reuse of their frontend. No third-party license file was
-present in that reference checkout. The extension package is marked
-`UNLICENSED`; choose the project's distribution license before a public release.
+Eureka-owned extension code and the reused Eureka frontend code are distributed
+under the MIT license in LICENSE. Third-party components retain their respective licenses.
 
 The workflow guides remain in the separately installed harness and retain the
 MIT attribution in `harness/workflows/LICENSE`. The VSIX contains no harness,

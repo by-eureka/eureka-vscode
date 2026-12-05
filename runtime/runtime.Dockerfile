@@ -35,6 +35,8 @@ COPY --from=rust-build /source/harness/target/release/harness /opt/eureka/harnes
 COPY harness/deploy/verifier-seccomp.json /opt/eureka/verifier-seccomp.json
 COPY harness/deploy/SECCOMP-LICENSE /opt/eureka/licenses/SECCOMP-LICENSE
 COPY third_party /opt/eureka/licenses/third_party
+COPY harness/deploy/EUREKA-LICENSE /opt/eureka/licenses/EUREKA-LICENSE
+COPY --from=sdk /opt/beam-source/LICENSE /opt/eureka/licenses/lean-beam-LICENSE
 COPY harness/workflows/LICENSE /opt/eureka/licenses/workflows-LICENSE
 COPY harness/deploy/controller.py /opt/eureka/controller.py
 COPY harness/deploy/preflight.py /opt/eureka/preflight.py
