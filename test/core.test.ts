@@ -72,6 +72,43 @@ test('credentials are endpoint-scoped and controller-only; invocation preserves 
   for (const url of ['https://key@api.example', 'https://api.example?key=secret', 'file:///tmp', 'https://api.example/v1/responses']) assert.throws(() => endpoint(url));
 });
 
+test('controller arguments preserve resource limits, proof targets and package choices', () => {
+  const args = buildInvocation({ ...settings, packagesPath: '', noBearerAuth: true, cpus: 0.5,
+    agents: 8, maxOutputTokens: 4294967295 }, '/run', 'disprove', 'Disprove the selected theorem', 'Demo.claim').args;
+  for (const [flag, expected] of [
+    ['--packages', path.join(settings.harnessPath, 'lean-packages-dev')], ['--cpus', '0.5'],
+    ['--agents', '8'], ['--max-output-tokens', '4294967295'], ['--refute', 'Demo.claim'],
+  ]) {
+    assert.notEqual(args.indexOf(flag), -1, flag);
+    assert.equal(args[args.indexOf(flag) + 1], expected, flag);
+  }
+  assert.ok(args.includes('--no-bearer-auth'));
+  assert.throws(() => buildInvocation(settings, '/run', 'prove', '', 'Demo.claim'), /disprove/);
+});
+
+test('invalid controller inputs identify the setting before a run starts', () => {
+  for (const unset of [{ harnessPath: '' }, { model: '  ' }, { image: '  ' }]) {
+    assert.throws(() => buildInvocation({ ...settings, ...unset }, '/run', 'prove', ''), /harness path, model and runtime image/);
+  }
+  for (const [key, value] of [
+    ['maxOutputTokens', 4294967296], ['maxOutputTokens', 0], ['agents', 1.5],
+    ['memoryMiB', Infinity], ['cpus', NaN], ['cpus', -1], ['effort', 'unknown'],
+  ] as const) {
+    assert.throws(() => buildInvocation({ ...settings, [key]: value }, '/run', 'prove', ''), new RegExp(key));
+  }
+});
+
+test('controller locates Lean and routes loopback requests with an explicit or absent home', () => {
+  const env = controllerEnv(undefined, { ELAN_HOME: '/toolchains', PATH: '/bin', NO_PROXY: 'upper', no_proxy: 'lower' });
+  assert.equal(env.PATH, ['/toolchains/bin', '/bin'].join(path.delimiter));
+  assert.equal(env.NO_PROXY, 'upper,lower,localhost,127.0.0.1,::1,[::1]');
+  assert.equal(env.no_proxy, env.NO_PROXY);
+  assert.equal(env.DEEPSEEK_API_KEY, undefined);
+  const minimal = controllerEnv(undefined, {});
+  assert.equal(minimal.PATH, '');
+  assert.equal(minimal.NO_PROXY, 'localhost,127.0.0.1,::1,[::1]');
+});
+
 const spec: ProjectSpec = { prepared: false, files: ['Demo/Basic.lean', 'Demo/Main.lean'], verification: {
   challenge_module: 'EurekaVSCode.Challenge', solution_module: 'EurekaVSCode.Solution', theorem_names: ['Demo.main'], permitted_axioms: ['propext', 'Quot.sound', 'Classical.choice'],
 } };

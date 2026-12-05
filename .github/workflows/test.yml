@@ -21,8 +21,11 @@ jobs:
           cache-dependency-path: package-lock.json
       - run: npm ci
       - run: npm run test:coverage
-      - name: Require full coverage of candidate receipts
-        run: npx --no-install c8 check-coverage --100 --include=src/candidate.ts --include=dist/src/candidate.js
+      - name: Require full coverage of candidate receipts and controller arguments
+        run: >-
+          npx --no-install c8 check-coverage --100 --per-file
+          --include=src/candidate.ts --include=dist/src/candidate.js
+          --include=src/invocation.ts --include=dist/src/invocation.js
       - name: Upload TypeScript and dashboard unit coverage
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

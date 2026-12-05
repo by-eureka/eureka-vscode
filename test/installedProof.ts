@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import * as assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import * as http from 'node:http';
 import * as fs from 'node:fs/promises';
@@ -36,19 +37,105 @@ async function managedSetup(expectedDigest: string) {
   } finally { events.dispose(); completion.dispose(); }
 }
 
+interface ProofEdit { file: string; before: string; after: string }
+
+async function proveAndReview(root: string, edits: ProofEdit[], launch: () => Thenable<unknown>) {
+  const runs = path.join(process.env.EUREKA_SMOKE_PROFILE!, 'User/globalStorage/by-eureka.eureka-lean/runs');
+  const prior = new Set(await fs.readdir(runs).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }));
+  await launch();
+  const id = (await fs.readdir(runs)).find(value => !prior.has(value));
+  assert.ok(id, 'Controller created a new run');
+  const run = path.join(runs, id);
+  let hashes: Record<string, string> | undefined;
+  for (let i = 0; i < 480; i++) {
+    const record = JSON.parse(await fs.readFile(path.join(run, 'run.json'), 'utf8'));
+    if (record.status === 'completed') {
+      const receipts = Object.values(record.receipts ?? {}) as { status: string; hashes: Record<string, string> }[];
+      hashes = receipts.find(receipt => receipt.status === 'verified')?.hashes;
+      if (hashes) break;
+    }
+    if (['failed', 'stopped', 'unfinished'].includes(record.status)) break;
+    await delay(250);
+  }
+  assert.ok(hashes, await fs.readFile(path.join(run, 'run.log'), 'utf8'));
+  const expectedHashes = Object.fromEntries(edits.map(edit => [edit.file, createHash('sha256').update(edit.after).digest('hex')]));
+  assert.deepEqual(hashes, expectedHashes, 'Receipt covers the exact verified source of every selected module');
+  async function checkWorkspace(state: 'before' | 'after') {
+    for (const edit of edits) assert.equal(await fs.readFile(path.join(root, edit.file), 'utf8'), edit[state], edit.file);
+  }
+  await checkWorkspace('before');
+  await vscode.commands.executeCommand('eureka.reviewChanges');
+  if (edits.length > 1) {
+    const helper = edits[1];
+    const doc = await vscode.workspace.openTextDocument(path.join(root, helper.file));
+    const note = '-- changed during review\n';
+    const change = new vscode.WorkspaceEdit();
+    change.insert(doc.uri, doc.positionAt(helper.before.length), note);
+    assert.ok(await vscode.workspace.applyEdit(change));
+    assert.ok(await doc.save());
+    await vscode.commands.executeCommand('eureka.applyReviewedChanges');
+    assert.equal(await fs.readFile(path.join(root, edits[0].file), 'utf8'), edits[0].before, 'Conflicting batch left the primary untouched');
+    assert.equal(await fs.readFile(doc.uri.fsPath, 'utf8'), helper.before + note, 'Review preserved the user edit');
+    const restore = new vscode.WorkspaceEdit();
+    restore.delete(doc.uri, new vscode.Range(doc.positionAt(helper.before.length), doc.positionAt(doc.getText().length)));
+    assert.ok(await vscode.workspace.applyEdit(restore));
+    assert.ok(await doc.save());
+  }
+  await vscode.commands.executeCommand('eureka.applyReviewedChanges');
+  await checkWorkspace('after');
+  await vscode.commands.executeCommand('eureka.undoReviewedChanges');
+  await checkWorkspace('before');
+  console.log('PASS verified, applied and restored ' + edits.map(edit => edit.file).join(', '));
+}
+
+async function runFiles(uris: vscode.Uri[]) {
+  // Accept the default autoprove workflow and its default instructions in the two native pickers.
+  let done = false;
+  const launch = Promise.resolve(vscode.commands.executeCommand('eureka.runFiles', uris[0], uris)).finally(() => { done = true; });
+  for (let i = 0; i < 300 && !done; i++) {
+    await delay(200);
+    if (!done) await vscode.commands.executeCommand('workbench.action.acceptSelectedQuickOpenItem');
+  }
+  assert.ok(done, 'The file selection, workflow and instructions were accepted');
+  await launch;
+}
+
+async function twoModuleProject(workspace: string, original: ProofEdit) {
+  const root = await fs.mkdtemp(path.join(workspace, 'multi-'));
+  await fs.mkdir(path.join(root, 'Proofs'));
+  for (const file of ['lean-toolchain', 'lakefile.toml', 'lake-manifest.json', 'config.json', 'Proofs.lean', 'Proofs/Challenge.lean']) {
+    await fs.copyFile(path.join(workspace, file), path.join(root, file));
+  }
+  const helper = 'theorem helper_comm (a b : Nat) : a + b = b + a := ';
+  const edits = [
+    { file: original.file, before: 'import Proofs.Helper\n\n' + original.before,
+      after: 'import Proofs.Helper\n\n' + original.after.replace('Nat.add_comm a b', 'helper_comm a b') },
+    { file: 'Proofs/Helper.lean', before: helper + 'by sorry\n', after: helper + 'Nat.add_comm a b\n' },
+  ];
+  await fs.writeFile(path.join(root, 'proof-files.json'), JSON.stringify(edits.map(edit => edit.file)));
+  for (const edit of edits) await fs.writeFile(path.join(root, edit.file), edit.before);
+  return { root, edits };
+}
+
 /** Exercise public commands, a scripted Responses provider and the real verifier. */
 export async function installedProof(workspace: string, image: string) {
   assert.ok(process.env.EUREKA_INSTALLED_ROOT && process.env.EUREKA_SMOKE_PROFILE);
   const file = 'Proofs/Solution.lean', original = path.join(workspace, file);
   const before = await fs.readFile(original, 'utf8');
   const proof = before.replace('by\n  sorry', 'Nat.add_comm a b').replace('by\n  sorry', 'Nat.two_mul n');
+  const single = { file, before, after: proof };
+  let edits = [single];
   let requests = 0;
   const server = http.createServer((req, res) => {
     if (req.url !== '/responses' || req.method !== 'POST') { res.writeHead(404).end(); return; }
     req.resume();
-    const call = (name: string, args: object) => ({ type: 'function_call', call_id: `call-${requests}-${name}`, name, arguments: JSON.stringify(args) });
+    const call = (name: string, args: object, index = 0) => ({ type: 'function_call', call_id: `call-${requests}-${name}-${index}`, name, arguments: JSON.stringify(args) });
     requests++;
-    const events = [call('write_file', { path: file, content: proof }), call('submit', {})].map(item => ({ type: 'response.output_item.done', item }));
+    const calls = edits.map((edit, index) => call('write_file', { path: edit.file, content: edit.after }, index));
+    const events = [...calls, call('submit', {})].map(item => ({ type: 'response.output_item.done', item }));
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     res.end([...events, { type: 'response.completed', response: { usage: { input_tokens: 10, output_tokens: 7 } } }].map(event => 'data: ' + JSON.stringify(event) + '\n\n').join(''));
   });
@@ -60,25 +147,16 @@ export async function installedProof(workspace: string, image: string) {
       await config.update(name, value, vscode.ConfigurationTarget.Global);
     }
     if (process.env.EUREKA_VERIFY_MANAGED_SETUP) await managedSetup(image);
-    const uri = vscode.Uri.file(original);
-    const runs = path.join(process.env.EUREKA_SMOKE_PROFILE!, 'User/globalStorage/by-eureka.eureka-lean/runs');
-    const prior = new Set(await fs.readdir(runs).catch((err: NodeJS.ErrnoException) => { if (err.code === 'ENOENT') return []; throw err; }));
-    await vscode.commands.executeCommand('eureka.runAtSelection', uri, new vscode.Range(0, 0, 1, 5), 'autoprove');
-    const id = (await fs.readdir(runs)).find(value => !prior.has(value)); assert.ok(id, 'Controller created a new run');
-    const run = path.join(runs, id);
-    let verified = false;
-    for (let i = 0; i < 480; i++) {
-      const record = JSON.parse(await fs.readFile(path.join(run, 'run.json'), 'utf8'));
-      verified = record.status === 'completed' && Object.values(record.receipts ?? {}).some(r => (r as { status: string }).status === 'verified');
-      if (verified || ['failed','stopped','unfinished'].includes(record.status)) break;
-      await delay(250);
+    await proveAndReview(workspace, edits, () => vscode.commands.executeCommand('eureka.runAtSelection',
+      vscode.Uri.file(original), new vscode.Range(0, 0, 1, 5), 'autoprove'));
+    assert.ok(requests > 0, 'Single-file proof reached the model fixture');
+    if (process.env.EUREKA_UPGRADE_PHASE !== 'seed') {
+      const project = await twoModuleProject(workspace, single);
+      edits = project.edits;
+      const priorRequests = requests;
+      const files = edits.map(edit => vscode.Uri.file(path.join(project.root, edit.file)));
+      await proveAndReview(project.root, edits, () => runFiles(files));
+      assert.ok(requests > priorRequests, 'Two-module proof reached the model fixture');
     }
-    assert.ok(verified && requests > 0, await fs.readFile(path.join(run, 'run.log'), 'utf8'));
-    assert.equal(await fs.readFile(original, 'utf8'), before);
-    await vscode.commands.executeCommand('eureka.reviewChanges');
-    await vscode.commands.executeCommand('eureka.applyReviewedChanges');
-    assert.equal(await fs.readFile(original, 'utf8'), proof);
-    await vscode.commands.executeCommand('eureka.undoReviewedChanges');
-    assert.equal(await fs.readFile(original, 'utf8'), before);
   } finally { server.close(); }
 }
