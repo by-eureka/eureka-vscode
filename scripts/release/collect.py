@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import zipfile
 from pathlib import Path
@@ -13,6 +14,18 @@ TARGETS = ["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64"]
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def verify_runtime_source(lock):
+    source = lock["dockerSourceCommit"]
+    require(re.fullmatch(r"[0-9a-f]{40}", source), "Invalid runtime source commit")
+    subprocess.run(["git", "merge-base", "--is-ancestor", source, "HEAD"], check=True)
+    original = json.loads(subprocess.check_output(["git", "show", f"{source}:runtime-lock.json"]))
+    build_fields = ("harnessRevision", "harnessTree", "leanToolchain", "rustToolchain", "packages")
+    require(all(original[key] == lock[key] for key in build_fields), "Rebuild and pin the runtime for this lock")
+    inputs = ["runtime", "scripts/build-docker-runtime.sh", "scripts/prepare-harness.py", "LICENSE"]
+    changes = subprocess.check_output(["git", "diff", "--name-only", source, "HEAD", "--", *inputs], text=True)
+    require(not changes, f"Rebuild and pin the runtime for changed build inputs: {changes}")
 
 
 def main():
@@ -28,6 +41,7 @@ def main():
             run["conclusion"] == "success", "Select the successful dev push test run for this commit")
     manifest = json.loads(Path("package.json").read_text())
     lock = json.loads(Path("runtime-lock.json").read_text())
+    verify_runtime_source(lock)
     args.destination.mkdir(parents=True, exist_ok=False)
     artifacts = []
     for platform in ["linux", "darwin"]:

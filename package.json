@@ -38,6 +38,18 @@
     "virtualWorkspaces": false
   },
   "contributes": {
+    "taskDefinitions": [
+      {
+        "type": "eureka-setup",
+        "required": ["id"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Unique ID of the runtime setup operation."
+          }
+        }
+      }
+    ],
     "commands": [
       {
         "command": "eureka.openAssistant",

@@ -9,11 +9,15 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 async function managedSetup(expectedDigest: string) {
   const extension = vscode.extensions.getExtension('by-eureka.eureka-lean')!;
-  const { dockerImages } = JSON.parse(await fs.readFile(path.join(extension.extensionPath, 'runtime-lock.json'), 'utf8'));
+  const { dockerImages, dockerSourceCommit } = JSON.parse(await fs.readFile(path.join(extension.extensionPath, 'runtime-lock.json'), 'utf8'));
   if (process.env.EUREKA_UPGRADE_PHASE !== 'seed') assert.equal(dockerImages.core, expectedDigest);
   let started = false, finished = false;
   const events = vscode.tasks.onDidStartTaskProcess(e => {
     if (e.execution.task.definition.type === 'eureka-setup') started = true;
+  });
+  let exitCode: number | undefined;
+  const completion = vscode.tasks.onDidEndTaskProcess(e => {
+    if (e.execution.task.definition.type === 'eureka-setup') exitCode = e.exitCode;
   });
   try {
     const setup = vscode.commands.executeCommand('eureka.setup').then(() => { finished = true; });
@@ -24,9 +28,12 @@ async function managedSetup(expectedDigest: string) {
     }
     assert.ok(started, 'Setup started the Docker download task');
     await setup;
-    const expectedId = execFileSync('docker', ['image', 'inspect', '--format', '{{.Id}}', dockerImages.core], { encoding: 'utf8' }).trim();
+    assert.equal(exitCode, 0, 'Docker must pull the packaged runtime without a registry login');
+    const [inspected] = JSON.parse(execFileSync('docker', ['image', 'inspect', dockerImages.core], { encoding: 'utf8' }));
+    assert.equal(inspected.Config.Labels['org.opencontainers.image.revision'], dockerSourceCommit, 'Downloaded runtime matches the recorded source');
+    const expectedId = inspected.Id;
     assert.equal(vscode.workspace.getConfiguration('eureka').get('image'), expectedId, 'Setup verified the sample and selected the pinned download');
-  } finally { events.dispose(); }
+  } finally { events.dispose(); completion.dispose(); }
 }
 
 /** Exercise public commands, a scripted Responses provider and the real verifier. */
