@@ -11,7 +11,7 @@ It reuses the trajectory logic from [eureka-web](https://github.com/by-eureka/eu
 
 ## Install
 
-Download the VSIX for your extension host and the matching checksum from [GitHub prereleases](https://github.com/by-eureka/eureka-vscode/releases). The preview stays at `0.1.0`; the commit and SHA-256 distinguish builds. CI artifacts on a pull request are development builds.
+During the preview, sign in to GitHub and open a successful [tests run on dev](https://github.com/by-eureka/eureka-vscode/actions/workflows/test.yml?query=branch%3Adev+event%3Apush). Download and extract the Linux or Darwin artifact for your extension host. It contains the VSIX files, `SHA256SUMS` and `build-info.json`. The preview stays at `0.1.0`. Use the source commit and SHA-256 to identify your build. The prebuilt runtime is a private GitHub Container Registry package.
 
 | Extension host | VSIX target | Runtime |
 | --- | --- | --- |
@@ -20,9 +20,9 @@ Download the VSIX for your extension host and the matching checksum from [GitHub
 | Intel Mac | `darwin-x64` | Experimental until a full Intel Docker Desktop run is qualified |
 | Windows | Linux VSIX in a WSL2 VS Code window or Remote SSH window | Remote SSH uses the Linux host. Local WSL2 integration is experimental. |
 
-1. Download `eureka-lean-core-demo.zip` and extract it. Open that folder in VS Code. For SSH, open it on the Linux machine.
+1. Open a compatible Lake project in VS Code. For a sample, check out the `sourceCommit` from `build-info.json` in this repository and open `test/fixtures/core`. For Remote SSH, open the folder on the Linux host.
 2. Check the SHA-256 for your VSIX against `SHA256SUMS` (`shasum -a 256 <file>` on macOS or `sha256sum <file>` on Linux). Use **Extensions: Install from VSIX…** in that window. The CLI equivalent is `code --install-extension <file.vsix> --force`. Reload when prompted.
-3. Start Docker. Run **Eureka: Set Up Local Runtime → Lean core**. Setup pulls the exact public image named in the package, checks the project and verifies a sample proof. This step needs no model account.
+3. Start Docker on the extension host. If your GitHub account has read access to the runtime package and Docker is signed in to `ghcr.io` on that host, choose **Eureka: Set Up Local Runtime → Lean core**. Setup pulls the pinned image, checks the project and verifies a sample proof. For a locally built runtime, choose **Use an existing runtime image** and enter the image name.
 4. Open `Proofs/Solution.lean`, run **Eureka: Configure Model and API Key**, then start a proof workflow. Review the candidate before accepting edits.
 
 The downloadable core runtime supports Lean 4.35.0 projects without external packages. Use **Use an existing runtime image** for a custom profile. Developers can build one with `bash scripts/build-docker-runtime.sh core` or `mathlib`. The trusted controller has access to Docker and the configured model key. Agent and verifier containers use isolated snapshots. On Docker Desktop, loopback model endpoints are forwarded to the host.
