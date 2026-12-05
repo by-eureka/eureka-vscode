@@ -1,23 +1,46 @@
-# Working on Eureka for VS Code
+# Contribute to Eureka for VS Code
 
-Start feature branches from `dev`, track changes in issues, and target pull requests at `dev`. Merge after the required checks pass. Stable promotions require explicit approval. Keep the unreleased extension at 0.1.0 and identify a build by its commit and SHA256SUMS.
+Work from `dev`, track the change in an issue, and target the PR at `dev`. Merge after required checks pass. Stable promotion requires explicit approval. Use separate development checkouts, packages and image tags for the extension and the harness. Preserve dependencies used by active runs.
 
-The Eureka harness has its own repository and release process. Work here must use an isolated runtime checkout and separate development image tags. Preserve existing checkouts and packages used by active runs.
+## Build and test the extension
 
-## Runtime source
+Use Node 22.13+ and run these commands from the repository root:
 
-The plugin came from [Eureka PR #32](https://github.com/by-eureka/eureka/pull/32) and [PR #36](https://github.com/by-eureka/eureka/pull/36), including the macOS work from [PR #34](https://github.com/by-eureka/eureka/pull/34). The imported plugin and deployment commits retain their original authors. The harness source comes from the public Eureka commit in `runtime-lock.json`. The Linux installer and the Docker build both use `scripts/prepare-harness.py` to apply `runtime/harness.patch` and check the resulting Git tree before building. Neither build needs an open PR or a sibling harness checkout.
+~~~sh
+npm ci
+npm test
+npm run package
+~~~
 
-The patch carries the controller changes from the preview branches, including rejection of model-provider redirects, unlimited turns and container-based verification. To update the harness, test a new upstream commit in a fresh checkout, drop any patch changes already present upstream, and update both the base revision and the resulting tree from `git write-tree` after staging the patch. Run the controller regressions and Docker integration test before merging the update.
+The build produces platform VSIX files, `SHA256SUMS` and `build-info.json`. For a preview keep `0.1.0` and use the commit and checksum to distinguish builds. To debug, open the checkout in VS Code and launch the included F5 configuration.
 
-Run `npm ci` and `npm test` at the repository root. Build the development runtime with `bash scripts/build-docker-runtime.sh core`. The image name defaults to `eureka-vscode-runtime:dev-core`. VSIX builds and their checksums are CI artifacts. Publishing a runtime image requires a separate manual workflow invocation.
+| Change to test | Check |
+| --- | --- |
+| Trace parsing, project snapshots, settings or dashboard behavior | `npm test` compiles the extension and runs the automated tests. |
+| Editor commands, review, save or Undo | `npm run test:host` launches an isolated VS Code profile. On headless Linux use `xvfb-run -a npm run test:host`. Set `EUREKA_VSCODE_EXECUTABLE` to reuse a downloaded executable. |
+| Installed VSIX or controller lifecycle | [CI jobs](.github/workflows/test.yml) install the built packages on the minimum and current VS Code, run controller regressions, and exercise the Docker proof, review and cancellation paths with a scripted model. |
+| Integration with the Lean editor | [Lean host test](scripts/test-lean-host.cjs) uses a prepared Lake project, real Lean extension and a declaration fixture. Run `npm run test:lean-host`. |
+| An existing runtime or provider | [Runtime test](test/runtime-e2e.cjs) uses the configured host. [Model smoke test](test/model-e2e.cjs) uses private stdin for a key and makes bounded paid requests. [Package](test/package-runtime.cjs) and [notes](test/notes-runtime.cjs) tests exercise those workflows. |
 
-## Testing and releasing a preview
+## Change a guide
 
-1. Merge reviewed changes into the protected `dev` branch after its required checks pass. CI builds the four VSIX packages and tests the installed extension on the minimum VS Code version and current Stable. The Docker job exercises the native proof, accept, undo and cancellation paths using a scripted Responses provider.
-2. When the runtime changes, dispatch **runtime images** on `dev` with profile `core` and publishing enabled. It tests amd64 and arm64 before assembling the commit-specific registry manifest. Keep the GHCR package private. Record the index digest from the successful manifest job in `runtime-lock.json` together with its source commit. Verify the digest and both Linux architectures using an authorized registry login before merging a lock update through CI.
-3. For testing with the private runtime, share the successful **tests** push run for the chosen `dev` commit. Testers use the VSIX from that run and their own package read access on the Docker host.
-4. Public GitHub prereleases are on hold while the documented download requires registry access. The **GitHub preview** workflow checks anonymous installation using a successful **tests** push run for the selected commit. It validates provenance and checksums, installs all four CI artifacts on fresh Linux and Mac editors, then runs a verified proof on both Linux architectures from the packaged starter project. When an earlier public preview exists, it exercises an in-place upgrade and reopens the old proof for review.
-5. After public installation succeeds, review the qualification results in the `release` environment approval screen. Approval publishes the exact artifacts as a commit-named GitHub prerelease with checksums, build information, a starter project and provenance attestations. A separate runner fetches the public download and proves the fixture again. If the public install fails, stop rollout and direct testers to the preceding known-good release. Fix forward via `dev`. A new commit produces a distinct preview tag.
+Start a user-facing change by writing the reader’s task and expected outcome in the issue. Invite testers to try the example. Update the relevant guide in the same PR, use the UI’s exact command labels, and record the build and host you tried. A reader can [report a confusing step](https://github.com/by-eureka/eureka-vscode/issues/new) with just a heading, an expectation and what happened.
 
-Development continues through the protected `dev` branch while public promotion is on hold. Marketplace and Open VSX distribution require their own publisher identities and a separate approved release version.
+Keep install and navigation in the README, the first worked example in [First proof](docs/first-proof.md), and detailed procedures alongside it in `docs/`. Link to the authoritative setting, fixture or procedure when another page needs it. For a delivered version, use the checkout at `sourceCommit` in its build information. [Write the Docs principles](https://www.writethedocs.org/guide/writing/docs-principles/)
+
+## Update the pinned harness
+
+The extension originated in Eureka PRs [32](https://github.com/by-eureka/eureka/pull/32), [34](https://github.com/by-eureka/eureka/pull/34) and [36](https://github.com/by-eureka/eureka/pull/36). The public [harness repository](https://github.com/by-eureka/eureka) has its own release process.
+
+[prepare-harness.py](scripts/prepare-harness.py) fetches the commit in [runtime-lock.json](runtime-lock.json), applies [harness.patch](runtime/harness.patch), and verifies the resulting Git tree. The patch includes provider redirect handling, unlimited turns and container-based verification. Both the installer and Docker build use this process.
+
+When updating upstream, use a fresh checkout. Remove patch changes already present upstream, stage the remaining changes and record the resulting `git write-tree` along with the new base revision. Run the controller regressions and Docker integration checks before merging the pin.
+
+## Test and promote a preview
+
+1. Use a successful **tests** push on protected `dev`. Share that run's CI artifacts with preview testers. They install a matching VSIX and use their own package read access or a locally built image. [Tester installation](README.md#install)
+2. For a runtime change, dispatch **runtime images** on `dev` for `core` with publishing enabled. The two Linux architectures must pass before the manifest is assembled. Keep the registry package private. Verify the index digest and both architectures with an authorized login, then submit the digest and runtime source commit in a lock-update PR.
+3. Public promotion is on hold while the prebuilt runtime requires credentials. The [GitHub preview workflow](.github/workflows/preview.yml) takes the successful dev run ID, verifies the four CI packages and checksums, installs them in clean editors, and exercises anonymous Linux installs and verified proofs. If an earlier public preview exists, it also reopens a saved proof after upgrading.
+4. After public qualification succeeds, the `release` environment reviewer can approve the commit-named GitHub prerelease. It includes the exact VSIX files, demo project, checksums, build information and attestations. A fresh runner repeats the public download and proof check. If that check fails, direct testers to the preceding known-good build and fix the failure through `dev`.
+
+Development continues during the hold. Marketplace and Open VSX publication require publisher identities and a separately approved release version.
