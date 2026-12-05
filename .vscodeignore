@@ -21,3 +21,4 @@ runtime/**
 !runtime/harness.patch
 scripts/ci-bubblewrap.sh
 scripts/build-docker-runtime.sh
+scripts/release/**

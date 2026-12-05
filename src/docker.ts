@@ -12,7 +12,9 @@ export interface DockerRuntime { image: string; volume: string; socket: string; 
 export function dockerExecutable() {
   return ['/Applications/Docker.app/Contents/Resources/bin/docker', '/usr/local/bin/docker', '/usr/bin/docker'].find(existsSync) ?? 'docker';
 }
-export function useDocker(backend: string, platform = process.platform) { return backend === 'docker' || (backend === 'auto' && platform === 'darwin'); }
+export function useDocker(backend: string, platform = process.platform, hasNativeCheckout = false) {
+  return backend === 'docker' || (backend === 'auto' && (platform === 'darwin' || (platform === 'linux' && !hasNativeCheckout)));
+}
 export function bindMount(source: string, target = source, readonly = false) {
   if (![source, target].every(p => path.isAbsolute(p) && !/[,\r\n\0]/.test(p))) throw new Error('Docker runtime paths must be absolute and cannot contain commas or control characters.');
   return `type=bind,source=${source},target=${target}${readonly ? ',readonly' : ''}`;

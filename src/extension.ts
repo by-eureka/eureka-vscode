@@ -122,7 +122,10 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     }
   }
   private trusted() { if (!vscode.workspace.isTrusted) throw new Error('Trust the workspace before running the harness or applying a candidate.'); }
-  private dockerMode() { return useDocker(vscode.workspace.getConfiguration('eureka').get('executionBackend', 'auto')); }
+  private dockerMode() {
+    const config = vscode.workspace.getConfiguration('eureka');
+    return useDocker(config.get('executionBackend', 'auto'), process.platform, !!config.get('harnessPath'));
+  }
   private settings(root?: string): RunSettings {
     const c = vscode.workspace.getConfiguration('eureka', root ? vscode.Uri.file(root) : undefined);
     const settings = Object.fromEntries(['harnessPath', 'packagesPath', 'image', 'baseUrl', 'model', 'noBearerAuth', 'logprobs', 'maxTurns', 'maxOutputTokens', 'agents', 'memoryMiB', 'cpus', 'effort'].map(k => [k, c.get(k)])) as unknown as RunSettings;
@@ -157,7 +160,10 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
       const recovered = await recoverRuns<Run>(this.context.globalStorageUri.fsPath, this.runs);
       for (const run of recovered) this.metadataSnapshots.set(run.id, JSON.stringify(run));
       this.runs.push(...recovered); this.runs.sort((a, b) => b.started - a.started);
-      if (recovered.length) await this.saveRuns();
+      if (recovered.length) {
+        this.selected ??= this.runs[0]?.id;
+        await this.saveRuns();
+      }
     } catch (e) { this.output.appendLine(`Could not recover older runs: ${String(e)}`); }
   }
   private async selectRun(id: string) {
@@ -294,6 +300,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     const theoremNames = await vscode.window.showInputBox({ title: 'Eureka: required theorem declarations', prompt: 'Fully qualified names, separated by commas. Every proof obligation must be listed.', value: old?.verification.theorem_names.join(', ') ?? '', validateInput: s => s.split(',').some(n => !n.trim()) ? 'Enter fully qualified theorem names.' : undefined });
     if (theoremNames === undefined) return;
     const spec: ProjectSpec = { files: selected.map(s => s.label), prepared: false, verification: {
+      ...old?.verification,
       challenge_module: 'EurekaVSCode.Challenge', solution_module: 'EurekaVSCode.Solution',
       theorem_names: theoremNames.split(',').map(n => n.trim()),
       definition_names: old?.verification.definition_names ?? [],
@@ -424,9 +431,11 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
   }
   private async setupDocker() {
     await dockerAvailable();
+    const lock: RuntimeLock = JSON.parse(await fs.readFile(vscode.Uri.joinPath(this.context.extensionUri, 'runtime-lock.json').fsPath, 'utf8'));
+    const core = lock.dockerImages?.core;
+    if (!core || !/^ghcr\.io\/by-eureka\/eureka-vscode-runtime@sha256:[a-f0-9]{64}$/.test(core)) throw new Error('The bundled Lean core runtime digest is invalid.');
     const selected = await vscode.window.showQuickPick([
-      { label: 'Lean core', description: 'Download the prebuilt runtime for projects without external packages.', image: 'ghcr.io/by-eureka/eureka-vscode-runtime:0.1.0-core' },
-      { label: 'Mathlib', description: 'Download the pinned Lean/Mathlib runtime. Larger download.', image: 'ghcr.io/by-eureka/eureka-vscode-runtime:0.1.0-mathlib' },
+      { label: 'Lean core', description: 'Download the verified Lean 4.35.0 runtime for projects without external packages.', image: core },
       { label: 'Use an existing runtime image', description: 'A locally built or already downloaded Eureka runtime.', image: '' },
     ], { title: 'Eureka: Choose a Docker Runtime', placeHolder: 'Docker manages the runtime. No Rust or Linux VM setup is needed.' });
     if (!selected) return false;

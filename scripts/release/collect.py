@@ -1,0 +1,70 @@
+"""Check the four CI packages against this checkout before promotion."""
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+import zipfile
+from pathlib import Path
+
+TARGETS = ["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64"]
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("run_id", type=int)
+    parser.add_argument("destination", type=Path)
+    args = parser.parse_args()
+    repo = os.environ["GITHUB_REPOSITORY"]
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    run = json.loads(subprocess.check_output(["gh", "api", f"repos/{repo}/actions/runs/{args.run_id}"]))
+    require(run["head_sha"] == revision and run["head_branch"] == "dev" and
+            run["event"] == "push" and run["path"] == ".github/workflows/test.yml" and
+            run["conclusion"] == "success", "Select the successful dev push test run for this commit")
+    manifest = json.loads(Path("package.json").read_text())
+    lock = json.loads(Path("runtime-lock.json").read_text())
+    args.destination.mkdir(parents=True, exist_ok=False)
+    artifacts = []
+    for platform in ["linux", "darwin"]:
+        name = f"eureka-vscode-{platform}-{revision}"
+        source = args.destination.parent / name
+        subprocess.run(["gh", "run", "download", str(args.run_id), "--repo", repo,
+                        "--name", name, "--dir", str(source)], check=True)
+        info = json.loads((source / "build-info.json").read_text())
+        require(info["repository"] == repo and info["sourceCommit"] == revision and info["sourceDirty"] is False and
+                info["version"] == manifest["version"] and info["harness"] == lock, f"Unexpected provenance for {name}")
+        for target in [t for t in TARGETS if t.startswith(platform)]:
+            filename = f"{manifest['name']}-{manifest['version']}-{target}.vsix"
+            file = source / filename
+            digest = hashlib.sha256(file.read_bytes()).hexdigest()
+            artifact = dict(target=target, filename=filename, sha256=digest)
+            require(artifact in info["artifacts"], f"Wrong checksum for {filename}")
+            with zipfile.ZipFile(file) as archive:
+                require(json.loads(archive.read("extension/runtime-lock.json")) == lock, "Packaged runtime lock mismatch")
+                require(json.loads(archive.read("extension/package.json")) == manifest, "Packaged manifest mismatch")
+            file.rename(args.destination / filename)
+            artifacts.append(artifact)
+    demo = args.destination / "eureka-lean-core-demo.zip"
+    fixture = Path("test/fixtures/core")
+    tracked = subprocess.check_output(["git", "ls-files", "-z", "--", str(fixture)]).decode().split("\0")
+    with zipfile.ZipFile(demo, "w") as archive:
+        for filename in filter(None, tracked):
+            relative = Path(filename).relative_to(fixture)
+            entry = zipfile.ZipInfo(f"eureka-lean-core-demo/{relative.as_posix()}")
+            entry.external_attr = 0o100644 << 16
+            archive.writestr(entry, Path(filename).read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
+    checksums = "".join(f"{a['sha256']}  {a['filename']}\n" for a in artifacts)
+    (args.destination / "SHA256SUMS").write_text(checksums + f"{hashlib.sha256(demo.read_bytes()).hexdigest()}  {demo.name}\n")
+    (args.destination / "build-info.json").write_text(json.dumps({
+        "repository": repo, "version": manifest["version"], "sourceCommit": revision, "sourceDirty": False,
+        "ciRun": run["html_url"], "harness": lock, "artifacts": artifacts,
+    }, indent=2) + "\n")
+
+
+if __name__ == "__main__":
+    main()

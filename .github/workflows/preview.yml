@@ -1,0 +1,178 @@
+name: GitHub preview
+on:
+  workflow_dispatch:
+    inputs:
+      ci_run:
+        description: Successful tests workflow run ID from this dev commit
+        type: string
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: github-preview
+  cancel-in-progress: false
+jobs:
+  candidate:
+    if: github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Collect exact tested VSIX files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN: ${{ inputs.ci_run }}
+        run: python3 scripts/release/collect.py "$CI_RUN" "$RUNNER_TEMP/candidate"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: verified-preview
+          path: ${{ runner.temp }}/candidate
+          if-no-files-found: error
+  install:
+    needs: candidate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: linux-x64
+          - runner: ubuntu-24.04-arm
+            target: linux-arm64
+          - runner: macos-15-intel
+            target: darwin-x64
+          - runner: macos-15
+            target: darwin-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: verified-preview
+          path: ${{ runner.temp }}/candidate
+      - name: Install the packaged extension in a fresh Mac editor
+        if: runner.os == 'macOS'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          npm ci && npm run compile
+          cd "$RUNNER_TEMP/candidate"
+          shasum -a 256 --check SHA256SUMS
+          export EUREKA_INSTALL_EXTENSION="$PWD/$(jq -er --arg t "$TARGET" '.artifacts[]|select(.target==$t).filename' build-info.json)"
+          cd "$GITHUB_WORKSPACE"
+          EUREKA_VSCODE_VERSION=stable node scripts/test-host.cjs
+      - name: Fetch the previous public preview for the upgrade test
+        if: runner.os == 'Linux'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          previous=$(gh release list --limit 100 --json tagName,isDraft,isPrerelease --jq '[.[]|select(.isPrerelease and (.isDraft|not) and (.tagName|startswith("preview-")))] | first.tagName // empty')
+          if [[ -n "$previous" ]]; then
+            dir="$RUNNER_TEMP/previous"
+            gh release download "$previous" --dir "$dir" --pattern "*-$TARGET.vsix" --pattern build-info.json
+            cd "$dir"
+            file=$(jq -er --arg t "$TARGET" '.artifacts[]|select(.target==$t).filename' build-info.json)
+            jq -r --arg t "$TARGET" '.artifacts[]|select(.target==$t)|"\(.sha256)  \(.filename)"' build-info.json | sha256sum -c -
+            echo "EUREKA_UPGRADE_FROM=$dir/$file" >> "$GITHUB_ENV"
+          fi
+      - name: Install from an empty profile and prove using the anonymous runtime
+        if: runner.os == 'Linux'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          bash scripts/ci-bubblewrap.sh
+          npm ci && npm run compile
+          cd "$RUNNER_TEMP/candidate"
+          sha256sum -c SHA256SUMS
+          export EUREKA_INSTALL_EXTENSION="$PWD/$(jq -r --arg target "$TARGET" '.artifacts[] | select(.target==$target).filename' build-info.json)"
+          unzip -q eureka-lean-core-demo.zip
+          export EUREKA_PROOF_FIXTURE="$PWD/eureka-lean-core-demo"
+          export EUREKA_PROOF_IMAGE="$(jq -er '.harness.dockerImages.core' build-info.json)"
+          cd "$GITHUB_WORKSPACE"
+          export DOCKER_CONFIG="$(mktemp -d)"
+          export EUREKA_VERIFY_MANAGED_SETUP=1
+          EUREKA_VSCODE_VERSION=stable xvfb-run -a node scripts/test-host.cjs
+  publish:
+    needs: install
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write
+      attestations: write
+      id-token: write
+    outputs:
+      tag: ${{ steps.preview.outputs.tag }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: verified-preview
+          path: candidate
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: 'candidate/*.vsix'
+      - name: Publish the approved GitHub prerelease
+        id: preview
+        working-directory: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c SHA256SUMS
+          version=$(jq -er .version build-info.json)
+          tag="preview-$version-${GITHUB_SHA:0:12}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease > "$RUNNER_TEMP/existing.json"; then
+            jq -e '.isPrerelease and (.isDraft | not)' "$RUNNER_TEMP/existing.json"
+            test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/existing"
+            diff -qr . "$RUNNER_TEMP/existing"
+            exit 0
+          fi
+          cat > "$RUNNER_TEMP/notes.md" <<'EOF'
+          Install the VSIX matching your VS Code extension host. Start Docker and open the extracted eureka-lean-core-demo folder. Choose **Eureka: Set Up Local Runtime**, select **Lean core**, then configure your Responses-compatible model. Setup checks a known proof before requesting a model key.
+
+          This preview uses a digest-pinned runtime. Verify the VSIX against SHA256SUMS. The source, runtime and CI run are recorded in build-info.json. See the README for supported platforms, setup and recovery.
+          EOF
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false --title "Eureka for Lean $version preview (${GITHUB_SHA:0:12})" --notes-file "$RUNNER_TEMP/notes.md" *.vsix eureka-lean-core-demo.zip SHA256SUMS build-info.json
+  public-install:
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Install the public Linux download and verify a proof
+        env:
+          TAG: ${{ needs.publish.outputs.tag }}
+        run: |
+          bash scripts/ci-bubblewrap.sh
+          npm ci && npm run compile
+          cd "$RUNNER_TEMP"
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
+          curl -fsSLO "$base/build-info.json"
+          file=$(jq -er '.artifacts[]|select(.target=="linux-x64").filename' build-info.json)
+          curl -fsSLO "$base/$file"
+          curl -fsSLO "$base/eureka-lean-core-demo.zip"
+          curl -fsSLO "$base/SHA256SUMS"
+          sha256sum --check --ignore-missing SHA256SUMS
+          unzip -q eureka-lean-core-demo.zip
+          export EUREKA_PROOF_FIXTURE="$PWD/eureka-lean-core-demo"
+          jq -r '.artifacts[]|select(.target=="linux-x64")|"\(.sha256)  \(.filename)"' build-info.json | sha256sum -c -
+          export EUREKA_INSTALL_EXTENSION="$PWD/$file" EUREKA_PROOF_IMAGE="$(jq -er .harness.dockerImages.core build-info.json)"
+          export DOCKER_CONFIG="$(mktemp -d)"
+          export EUREKA_VERIFY_MANAGED_SETUP=1
+          cd "$GITHUB_WORKSPACE"
+          EUREKA_VSCODE_VERSION=stable xvfb-run -a node scripts/test-host.cjs
