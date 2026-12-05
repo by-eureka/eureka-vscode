@@ -21,6 +21,8 @@ jobs:
           cache-dependency-path: package-lock.json
       - run: npm ci
       - run: npm run test:coverage
+      - name: Qualify preview collection against offline CI artifacts
+        run: python3 -m unittest discover -s test -p 'test_release_candidate.py' -v
       - name: Require full coverage of candidate receipts and controller arguments
         run: >-
           npx --no-install c8 check-coverage --100 --per-file
