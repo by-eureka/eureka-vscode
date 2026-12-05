@@ -4,7 +4,7 @@
   "description": "Run local Eureka Lean workflows on macOS and Linux with your model endpoint and inspect their trajectories.",
   "version": "0.1.0",
   "publisher": "by-eureka",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "engines": {
     "vscode": "^1.95.0"
   },

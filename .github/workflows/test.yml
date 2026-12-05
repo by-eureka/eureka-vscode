@@ -17,9 +17,14 @@ jobs:
           cache-dependency-path: package-lock.json
       - run: npm ci
       - run: npm test
-      - name: Check native VS Code interactions
-        run: xvfb-run -a npm run test:host
+      - run: node test/native-owner.cjs
       - run: npm run package -- linux
+      - name: Test the installed VSIX on the minimum and current VS Code
+        env:
+          EUREKA_INSTALL_EXTENSION: ${{ github.workspace }}/eureka-lean-0.1.0-linux-x64.vsix
+        run: |
+          EUREKA_VSCODE_VERSION=1.95.0 xvfb-run -a node scripts/test-host.cjs
+          EUREKA_VSCODE_VERSION=stable xvfb-run -a node scripts/test-host.cjs
       - name: Check the installer from the packaged extension
         run: |
           sha256sum --check SHA256SUMS
@@ -46,8 +51,13 @@ jobs:
           cache-dependency-path: package-lock.json
       - run: npm ci
       - run: npm test
-      - run: npm run test:host
       - run: npm run package -- darwin
+      - name: Test the installed VSIX on the minimum and current VS Code
+        env:
+          EUREKA_INSTALL_EXTENSION: ${{ github.workspace }}/eureka-lean-0.1.0-darwin-arm64.vsix
+        run: |
+          EUREKA_VSCODE_VERSION=1.95.0 node scripts/test-host.cjs
+          EUREKA_VSCODE_VERSION=stable node scripts/test-host.cjs
       - uses: actions/upload-artifact@v4
         with:
           name: eureka-vscode-darwin-${{ github.sha }}
@@ -75,6 +85,8 @@ jobs:
           npm ci
           npm run compile
           node test/docker-runtime.cjs
+          npm run package -- linux
+          EUREKA_PROOF_IMAGE="$IMAGE" EUREKA_INSTALL_EXTENSION="$PWD/eureka-lean-0.1.0-linux-x64.vsix" xvfb-run -a node scripts/test-host.cjs
   regression:
     runs-on: ubuntu-24.04
     steps:

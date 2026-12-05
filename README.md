@@ -87,9 +87,7 @@ npm run package
 The source and CI artifacts are backed up on GitHub. Artifacts are retained for
 30 days; after Linux preview validation, versioned VSIX files and checksums can
 be published as GitHub Release assets. No public release or Marketplace listing
-is created by `npm run package` or ordinary CI. Marketplace publication requires
-a registered publisher and a distribution license; the `publisher` string alone
-does not register either. The package remains `UNLICENSED` pending that decision.
+is created by `npm run package` or ordinary CI. The extension and reused Eureka frontend code use the MIT license. See [third-party notices](THIRD_PARTY.md).
 
 Use this preview alongside the usual Lean 4 extension and its infoview.
 See [security review and remaining limits](SECURITY_REVIEW.md).

@@ -4,14 +4,14 @@ import * as path from 'node:path';
 import { controllerArguments, dockerExecutable, DockerRuntime } from './docker';
 import { buildInvocation, controllerEnv } from './invocation';
 
-/** Start the controller directly, so SIGTERM reaches its save-and-cleanup handler. */
+/** Both launchers stop the harness when the extension closes its private input pipe. */
 export function launchController(invocation: ReturnType<typeof buildInvocation>, directory: string, apiKey?: string, docker?: { storage: string; runtime: DockerRuntime }): ChildProcess {
   const log = openSync(path.join(directory, 'run.log'), 'wx', 0o600);
   try {
     if (docker) {
       const args = controllerArguments(docker.runtime, docker.storage, directory);
       const child = spawn(dockerExecutable(), args, { env: controllerEnv(undefined), stdio: ['pipe', log, log] });
-      // Keep stdin open as the cancellation channel. A failed SSH connection may
+      // Keep stdin open as the cancellation channel. A failed Docker connection may
       // close the pipe before this write; the child error/exit reports the failure.
       child.stdin!.on('error', () => {});
       const request = { ...invocation, args: [...invocation.args, '--docker-verifier', '--packages-volume', docker.runtime.volume], key: apiKey };
@@ -20,9 +20,12 @@ export function launchController(invocation: ReturnType<typeof buildInvocation>,
       child.stdin!.write(JSON.stringify(request) + '\n');
       return child;
     }
-    return spawn(invocation.executable, invocation.args, {
-      cwd: invocation.cwd, env: controllerEnv(apiKey), stdio: ['ignore', log, log], shell: false,
+    const supervisor = path.resolve(__dirname, '../../scripts/native-controller.py');
+    const child = spawn('python3', ['-I', supervisor, invocation.executable, ...invocation.args], {
+      cwd: invocation.cwd, env: controllerEnv(apiKey), stdio: ['pipe', log, log], shell: false,
     });
+    child.stdin!.on('error', () => {});
+    return child;
   } finally { closeSync(log); }
 }
 

@@ -16,7 +16,7 @@ import { leanLemmaRanges } from './leanLenses';
 import { dockerAvailable, dockerExecutable, prepareDockerRuntime, useDocker, verifyDockerRuntime, ensureDockerRunStopped, containerName } from './docker';
 import { projectRuntime, checkProjectPackages } from './runtime';
 import { HistoryRun, HistoryFilter, defaultHistoryFilter, historyPage, runTitle, recoverRuns, writeRunMetadata, checkRunDeletion, deleteRunFiles, deletedRunIds, rememberRunDeletion, validHistoryRun } from './runHistory';
-import { lakeProjectRoot, workspaceProject, WorkspaceProject } from './workspaceProjects';
+import { canonicalWorkspaceContains, lakeProjectRoot, workspaceProject, WorkspaceProject } from './workspaceProjects';
 import { collectNotes, NotesPlan, notesPrompt, writeNotesInput } from './notes';
 import { compatibleProject, installProfile, RuntimeLock, setupPlatform } from './setup';
 
@@ -764,10 +764,17 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     const run = this.getRun()!; run.dismissed = true;
     this.reviewSession = undefined; await this.saveRuns(); this.navigate('task'); await this.refresh();
   }
+  private async requireOpenProject(root: string) {
+    const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(root));
+    if (!folder || folder.uri.scheme !== 'file' || !await canonicalWorkspaceContains(root, folder.uri.fsPath)) {
+      throw new Error(`Open the original project in this window to change its files: ${root}`);
+    }
+  }
   private async acceptReview(id: unknown, file?: string, all = false) {
     this.trusted(); const session = this.currentReview(id); if (session.busy) return;
     const run = this.getRun()!, targets = session.files.filter(f => (all || f.file === (file ?? session.selectedFile)) && ['pending', 'unsaved'].includes(f.status));
     if (!targets.length) return;
+    await this.requireOpenProject(run.root!);
     session.busy = true; session.error = undefined; await this.refresh();
     try {
       const agent = this.reader(run).agents.get(session.agentId);
@@ -788,6 +795,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
         if (!unchangedSinceReview(doc.getText(), f) && !(f.status === 'unsaved' && sourceHash(doc.getText()) === sourceHash(f.text))) throw new Error(`${f.file} changed while you were reviewing. Reopen the review to compare the latest source.`);
         if (f.status === 'pending') edit.replace(doc.uri, new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)), f.text);
       }
+      await this.requireOpenProject(run.root!);
       if (edit.size && !(await vscode.workspace.applyEdit(edit))) throw new Error('VS Code could not apply the changes. Your editor contents were preserved.');
       for (let i = 0; i < targets.length; i++) {
         const f = targets[i], doc = documents[i] ?? await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(run.root!, f.file))); f.status = 'unsaved';
@@ -809,6 +817,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     this.trusted(); const session = this.currentReview(id); if (session.busy) return;
     const run = this.getRun()!, targets = session.files.filter(f => f.status === 'accepted' && f.acceptedHere);
     if (!targets.length) return;
+    await this.requireOpenProject(run.root!);
     session.busy = true; session.error = undefined; await this.refresh();
     try {
       const documents = await Promise.all(targets.map(async f => {
@@ -823,6 +832,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
         if (f.isNew) edit.deleteFile(doc.uri);
         else edit.replace(doc.uri, new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)), f.before);
       }
+      await this.requireOpenProject(run.root!);
       if (!(await vscode.workspace.applyEdit(edit))) throw new Error('VS Code could not undo these changes.');
       for (let i = 0; i < targets.length; i++) {
         const doc = documents[i], f = targets[i]; f.acceptedHere = false; delete run.accepted?.[f.file];
@@ -931,7 +941,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
       if (this.keyStatus?.endpoint !== keyEndpoint || this.keyStatus.noBearerAuth !== settings.noBearerAuth) this.keyStatus = { endpoint: keyEndpoint, noBearerAuth: settings.noBearerAuth, configured: settings.noBearerAuth || !!(await this.context.secrets.get(keyEndpoint)) };
       const base = {
         type: 'state', selected: run?.id ?? null, home: await this.homeContext(),
-        context: { file: editor ? vscode.workspace.asRelativePath(editor.document.uri) : undefined, selection: editor && !editor.selection.isEmpty ? `${editor.selection.start.line + 1}–${editor.selection.end.line + 1}` : undefined, model: settings.model, connected: this.keyStatus.configured, runtimeReady: !!settings.harnessPath, trusted: vscode.workspace.isTrusted },
+        context: { file: editor ? vscode.workspace.asRelativePath(editor.document.uri) : undefined, selection: editor && !editor.selection.isEmpty ? `${editor.selection.start.line + 1}–${editor.selection.end.line + 1}` : undefined, model: settings.model, connected: this.keyStatus.configured, runtimeReady: this.dockerMode() ? settings.image !== 'eureka-lean:dev' : !!settings.harnessPath, trusted: vscode.workspace.isTrusted },
         workflows: workflows.map(([name, description]) => ({ name, description })),
       };
       if (!run) { void vscode.commands.executeCommand('setContext', 'eureka.reviewReady', false); for (const view of this.webviews()) await view.postMessage({ ...base, history: history(view), review: null }); return; }
