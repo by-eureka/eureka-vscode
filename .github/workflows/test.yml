@@ -23,11 +23,12 @@ jobs:
       - run: npm run test:coverage
       - name: Qualify preview collection against offline CI artifacts
         run: python3 -m unittest discover -s test -p 'test_release_candidate.py' -v
-      - name: Require full coverage of candidate receipts and controller arguments
+      - name: Require full coverage of candidate receipts and controller startup
         run: >-
           npx --no-install c8 check-coverage --100 --per-file
           --include=src/candidate.ts --include=dist/src/candidate.js
           --include=src/invocation.ts --include=dist/src/invocation.js
+          --include=src/controller.ts --include=dist/src/controller.js
       - name: Require all dashboard source lines to run in the webview unit tests
         run: npx --no-install c8 check-coverage --lines 100 --per-file --include=media/dashboard.js
       - name: Upload TypeScript and dashboard unit coverage
