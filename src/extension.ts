@@ -27,6 +27,7 @@ interface Run extends HistoryRun {
 }
 const runCommand = promisify(execFile);
 type Scope = 'file' | 'selection' | 'files' | 'project';
+function tracePath(run: Run): string { return run.traceFile ?? path.join(run.directory, 'trace.jsonl'); }
 interface TaskInput { workflow: Workflow; prompt: string; continueFrom?: string; notes?: NotesPlan }
 class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
   private panel?: vscode.WebviewPanel;
@@ -172,10 +173,12 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
       }
     } catch (e) { this.log(`Could not recover older runs: ${String(e)}`); }
   }
-  private async selectRun(id: string) {
+  private async selectRun(id: string, tab: 'task' | 'trace' = 'task') {
     if (!this.runs.some(r => r.id === id)) throw new Error('This run is no longer in history.');
+    if (this.selected !== id) this.diagnostics.clear();
     this.selected = id; this.reviewSession = undefined; this.pageSize = 100; this.agentFilter = 'all';
-    this.navigate('task'); await this.refresh();
+    if (tab === 'trace') this.dashboard(tab); else this.navigate(tab);
+    await this.refresh();
   }
   private async switchRun() {
     const picked = await vscode.window.showQuickPick(this.runs.map(run => ({ label: runTitle(run), description: `${run.status} · ${run.root ? path.basename(run.root) : 'Imported trace'}`, detail: `${new Date(run.started).toLocaleString()} · ${run.files.join(', ')}`, id: run.id })), { title: 'Eureka: Switch Run', placeHolder: 'Search tasks, projects or files', matchOnDescription: true, matchOnDetail: true });
@@ -229,7 +232,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
   private getRun() { return this.runs.find(r => r.id === this.selected); }
   private reader(run: Run) {
     let reader = this.readers.get(run.id);
-    if (!reader) { if (this.readers.size >= 2) { const old = [...this.readers.keys()].find(id => id !== this.selected); if (old) this.readers.delete(old); } reader = new TraceReader(run.traceFile ?? path.join(run.directory, 'trace.jsonl')); this.readers.set(run.id, reader); }
+    if (!reader) { if (this.readers.size >= 2) { const old = [...this.readers.keys()].find(id => id !== this.selected); if (old) this.readers.delete(old); } reader = new TraceReader(tracePath(run)); this.readers.set(run.id, reader); }
     return reader;
   }
   private async root(uris?: vscode.Uri[]): Promise<string | undefined> {
@@ -784,16 +787,13 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     const picked = await vscode.window.showOpenDialog({ filters: { 'Eureka JSONL trace': ['jsonl'] }, canSelectMany: false });
     if (!picked?.[0]) return;
     const file = picked[0].fsPath;
-    if (path.basename(file) !== 'trace.jsonl') {
-      // Reader paths may have any filename; keep the actual selected file.
-      const id = randomUUID(), run: Run = { id, directory: path.dirname(file), traceFile: file, workflow: 'saved trajectory', files: [], started: Date.now(), status: 'read only' };
-      this.runs.unshift(run); this.readers.set(id, new TraceReader(file)); this.selected = id;
-    } else {
-      const directory = path.dirname(file), existing = this.runs.find(r => r.directory === directory);
-      if (existing) this.selected = existing.id;
-      else { const run: Run = { id: randomUUID(), directory, workflow: 'saved trajectory', files: [], started: Date.now(), status: 'read only' }; this.runs.unshift(run); this.selected = run.id; }
+    let run = this.runs.find(r => tracePath(r) === file);
+    if (!run) {
+      run = { id: randomUUID(), directory: path.dirname(file), traceFile: file, workflow: 'saved trajectory', files: [], started: Date.now(), status: 'read only' };
+      this.runs.unshift(run);
+      await this.saveRuns();
     }
-    await this.saveRuns(); this.dashboard(); await this.refresh();
+    await this.selectRun(run.id, 'trace');
   }
   private async bestCandidate(run: Run, agentId?: string) {
     const reader = this.reader(run); await reader.read();
@@ -968,9 +968,13 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     await vscode.window.showTextDocument(doc, { selection: new vscode.Range(row, 0, row, 0) });
   }
   private async showProblems() {
-    const run = this.getRun(); if (!run?.root) return;
+    const run = this.getRun();
+    if (!run?.root) { this.diagnostics.clear(); return; }
+    const reader = this.reader(run);
+    await reader.read();
+    if (run.id !== this.selected) return;
     const locations = new Map<string, vscode.Diagnostic[]>();
-    for (const event of this.reader(run).visibleEvents) {
+    for (const event of reader.visibleEvents) {
       const summary = event.data.summary, file = typeof summary?.path === 'string' ? summary.path.replace(/^\/work\//, '') : run.files[0];
       if (event.event !== 'tool' || event.data.name !== 'lean_sync' || !run.files.includes(file)) continue;
       locations.set(file, (Array.isArray(summary?.diagnostics) ? summary.diagnostics : []).slice(0, 20).map((d: Data) => {

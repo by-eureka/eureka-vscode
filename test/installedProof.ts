@@ -142,15 +142,25 @@ export async function installedProof(workspace: string, image: string) {
   const proof = before.replace('by\n  sorry', 'Nat.add_comm a b').replace('by\n  sorry', 'Nat.two_mul n');
   const single = { file, before, after: proof };
   let edits = [single];
-  let requests = 0, holdResponse = false;
+  let requests = 0;
+  let modelStep: 'prove' | 'diagnose' | 'wait' = 'prove';
+  const diagnosticName = 'missingLemmaForEurekaTrace';
   const server = http.createServer((req, res) => {
     if (req.url !== '/responses' || req.method !== 'POST') { res.writeHead(404).end(); return; }
     req.resume();
     const call = (name: string, args: object, index = 0) => ({ type: 'function_call', call_id: `call-${requests}-${name}-${index}`, name, arguments: JSON.stringify(args) });
     requests++;
-    if (holdResponse) return;
-    const calls = edits.map((edit, index) => call('write_file', { path: edit.file, content: edit.after }, index));
-    const events = [...calls, call('submit', {})].map(item => ({ type: 'response.output_item.done', item }));
+    if (modelStep === 'wait') return;
+    let calls;
+    if (modelStep === 'diagnose') {
+      const helper = edits[1];
+      calls = [call('write_file', { path: helper.file, content: helper.before + '\nexample : True := ' + diagnosticName + '\n' }),
+        call('lean_update', { path: helper.file }), call('lean_sync', { path: helper.file })];
+      modelStep = 'wait';
+    } else {
+      calls = [...edits.map((edit, index) => call('write_file', { path: edit.file, content: edit.after }, index)), call('submit', {})];
+    }
+    const events = calls.map(item => ({ type: 'response.output_item.done', item }));
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     res.end([...events, { type: 'response.completed', response: { usage: { input_tokens: 10, output_tokens: 7 } } }].map(event => 'data: ' + JSON.stringify(event) + '\n\n').join(''));
   });
@@ -173,12 +183,21 @@ export async function installedProof(workspace: string, image: string) {
       await proveAndReview(project.root, edits, () => runFiles(files));
       assert.ok(requests > priorRequests, 'Two-module proof reached the model fixture');
 
-      holdResponse = true;
+      modelStep = 'diagnose';
       const beforeStop = requests;
       const run = await launchInNewRun(() => runFiles(files));
       try {
-        for (let i = 0; i < 480 && requests === beforeStop; i++) await delay(250);
-        assert.ok(requests > beforeStop, 'The running controller reached the waiting model');
+        for (let i = 0; i < 480 && requests < beforeStop + 2; i++) await delay(250);
+        assert.equal(requests, beforeStop + 2, 'The controller returned the Lean tool results to the waiting model');
+        await vscode.commands.executeCommand('eureka.showFindings');
+        const helper = edits[1], helperUri = vscode.Uri.file(path.join(project.root, helper.file));
+        const diagnostics = vscode.languages.getDiagnostics(helperUri).filter(d => d.source === 'Eureka candidate');
+        const finding = diagnostics.find(d => d.message.includes(diagnosticName));
+        assert.ok(finding, 'Expected the Lean candidate error on ' + helper.file + ': ' + JSON.stringify(diagnostics));
+        assert.equal(finding.severity, vscode.DiagnosticSeverity.Error);
+        assert.equal(finding.range.start.line, helper.before.split('\n').length);
+        assert.equal(await fs.readFile(helperUri.fsPath, 'utf8'), helper.before);
+        console.log('PASS Real Lean candidate error reached the VS Code Problems view on its original file and line');
       } finally {
         await vscode.commands.executeCommand('eureka.stop');
       }
