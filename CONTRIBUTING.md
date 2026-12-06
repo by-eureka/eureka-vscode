@@ -48,7 +48,7 @@ Development continues during the hold. Marketplace and Open VSX publication requ
 
 ## Test a harness or receipt change
 
-Run `npm run test:coverage` for the host-side unit suite. The report covers TypeScript and the dashboard JavaScript, including files the suite never loads. CI requires complete line, branch and function coverage for candidate receipts, controller arguments and the native and Docker launchers. The Docker job installs the VSIX in a fresh editor, proves both a single-file problem and a project with two editable Lean modules, then applies and undoes the verified changes. It also checks that editing one module during review preserves both workspace files.
+Run `npm run test:coverage` for the host-side unit suite. CI combines the Linux and macOS unit reports and requires every executable line in the extension TypeScript and dashboard JavaScript to run on at least one platform. CI requires complete line, branch and function coverage for candidate receipts, controller arguments and the native and Docker launchers. The Docker job installs the VSIX in a fresh editor, proves both a single-file problem and a project with two editable Lean modules, then applies and undoes the verified changes. It also checks that editing one module during review preserves both workspace files.
 
 After compiling, run `node test/workflow-contract.cjs /path/to/eureka` against a harness checkout with the v1 workflow contract. PRs use the pinned contract revision. The nightly job reads harness `dev` to catch workflow changes while the packaged runtime stays pinned.
 

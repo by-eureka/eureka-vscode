@@ -61,7 +61,7 @@ jobs:
       - name: Check Lake project discovery coverage
         run: npx --no-install c8 check-coverage --per-file --lines 100 --functions 100 --include=src/workspaceProjects.ts --include=dist/src/workspaceProjects.js
       - name: Check extension activation and command coverage
-        run: npx --no-install c8 check-coverage --lines 97 --per-file --include=src/extension.ts --include=dist/src/extension.js
+        run: npx --no-install c8 check-coverage --lines 100 --per-file --include=src/extension.ts --include=dist/src/extension.js
       - name: Upload TypeScript and dashboard unit coverage
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -105,7 +105,13 @@ jobs:
           cache: npm
           cache-dependency-path: package-lock.json
       - run: npm ci
-      - run: npm test
+      - run: npm run test:coverage
+      - name: Upload macOS unit coverage
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: extension-unit-coverage-macos
+          path: coverage/lcov.info
+          if-no-files-found: error
       - run: npm run package -- darwin
       - name: Test the installed VSIX on the minimum and current VS Code
         env:
@@ -177,3 +183,15 @@ jobs:
         env:
           RESULTS: ${{ toJSON(needs.*.result) }}
         run: jq -e 'all(. == "success")' <<< "$RESULTS"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: extension-unit-coverage*
+          path: ${{ runner.temp }}/unit-reports
+      - name: Require full line coverage across Linux and macOS
+        run: |
+          python3 test/check-platform-coverage.py \
+            "$RUNNER_TEMP/unit-reports/extension-unit-coverage/lcov.info" \
+            "$RUNNER_TEMP/unit-reports/extension-unit-coverage-macos/lcov.info"
