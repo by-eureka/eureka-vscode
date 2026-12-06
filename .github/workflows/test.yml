@@ -40,7 +40,7 @@ jobs:
           cache-dependency-path: package-lock.json
       - run: npm ci
       - run: npm run test:coverage
-      - name: Require full coverage of candidate receipts, controller startup and Lean lemma ranges
+      - name: Require full coverage of receipts, controller startup, lemma ranges and note import
         run: >-
           npx --no-install c8 check-coverage --100 --per-file
           --include=src/candidate.ts --include=dist/src/candidate.js
@@ -48,6 +48,7 @@ jobs:
           --include=src/controller.ts --include=dist/src/controller.js
           --include=src/declarations.ts --include=dist/src/declarations.js
           --include=src/leanLenses.ts --include=dist/src/leanLenses.js
+          --include=src/notes.ts --include=dist/src/notes.js
       - name: Require full line coverage for the trace reader and dashboard
         run: npx --no-install c8 check-coverage --lines 100 --per-file --include=media/dashboard.js --include=src/trace.ts --include=dist/src/trace.js
       - name: Require full line and function coverage for Docker setup
@@ -138,6 +139,7 @@ jobs:
           sha256sum --check SHA256SUMS
           unzip -q eureka-lean-0.1.0-linux-x64.vsix -d "$RUNNER_TEMP/installed"
           EUREKA_TEST_EXTENSION="$RUNNER_TEMP/installed/extension" node test/docker-runtime.cjs
+          EUREKA_TEST_EXTENSION="$RUNNER_TEMP/installed/extension" EUREKA_TEST_OUTPUT="$RUNNER_TEMP/note-batch" node test/notes-runtime.cjs
           container=$(docker create "$IMAGE")
           trap 'docker rm "$container" >/dev/null' EXIT
           export EUREKA_TEST_CLI="$RUNNER_TEMP/bundled-harness"

@@ -30,7 +30,8 @@ export async function collectNotes(paths: string[], folder: string, instructions
     if ((await fs.stat(file)).size > 4 * 1024 * 1024) throw new Error('Split notes larger than 4 MiB into chapters; the harness reads at most 4 MiB per file.');
     const bytes = await readBeneath(selected.root, selected.relative, 4 * 1024 * 1024);
     if ((total += bytes.length) > 64 * 1024 * 1024) throw new Error('Choose at most 64 MiB of notes per batch.');
-    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    // Keep the UTF-8 BOM in staged text so the manifest identifies the original bytes.
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
     if (text.includes('\0')) throw new Error('Notes must be UTF-8 text.');
     const n = sources.length + 1, stem = path.basename(file, path.extname(file)).replace(/[^A-Za-z0-9_]/g, '_').slice(0, 80);
     sources.push({ name: path.basename(file), text, hash: sourceHash(text), input: `EurekaNotesInput/Source${n}${path.extname(file).toLowerCase()}`, output: relativeLeanPath(`${folder}/Note${n}_${stem}.lean`) });
