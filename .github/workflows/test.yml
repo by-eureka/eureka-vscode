@@ -34,7 +34,7 @@ jobs:
       - name: Require all dashboard source lines to run in the webview unit tests
         run: npx --no-install c8 check-coverage --lines 100 --per-file --include=media/dashboard.js
       - name: Check extension activation coverage
-        run: npx --no-install c8 check-coverage --lines 29 --per-file --include=src/extension.ts --include=dist/src/extension.js
+        run: npx --no-install c8 check-coverage --lines 32 --per-file --include=src/extension.ts --include=dist/src/extension.js
       - name: Upload TypeScript and dashboard unit coverage
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
