@@ -174,8 +174,19 @@ async function continueFromResult() {
   await withDashboard(async frame => {
     await frame.getByRole('tab', { name: 'Task', exact: true }).click();
     await frame.getByLabel('Continue from this result').check();
-    await frame.getByLabel('Task instructions').fill('Submit the saved proof without changing either file.');
+    const prompt = frame.getByLabel('Task instructions');
+    await prompt.fill('Submit the saved proof without changing either file.');
+    const nextDraft = 'Explain the second proof next.';
+    // Enter the next draft in the submit event, before the host can acknowledge the launch.
+    await prompt.evaluate((field: HTMLTextAreaElement, draft) => {
+      field.form!.addEventListener('submit', () => {
+        field.value = draft;
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      }, { once: true });
+    }, nextDraft);
     await frame.getByRole('button', { name: 'Send task', exact: true }).click();
+    await frame.locator('#composer.pending').waitFor({ state: 'detached' });
+    assert.equal(await prompt.inputValue(), nextDraft, 'The launching controller preserved the next task draft');
   });
 }
 

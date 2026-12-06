@@ -3,7 +3,7 @@
   const vscode = acquireVsCodeApi();
   const remembered = vscode.getState?.() || {};
   const sidebar = document.body.dataset.layout === 'sidebar';
-  const ui = { tab: remembered.tab || document.body.dataset.initialTab || 'home', query: '', kind: 'all', expanded: new Set(), follow: true, selectedTurn: '', pending: false, continueFrom: false };
+  const ui = { tab: remembered.tab || document.body.dataset.initialTab || 'home', query: '', kind: 'all', expanded: new Set(), follow: true, selectedTurn: '', pending: null, continueFrom: false };
   const checkedRuns = new Set();
   let historyTimer, historySignature = '', projectSignature = '';
   const historyFilter = { query: '', status: 'all', project: '', sort: 'newest', page: 0 };
@@ -101,12 +101,15 @@
   $('continue-candidate').onchange = e => { ui.continueFrom = e.target.checked; updateComposer(); };
   $('composer').onsubmit = e => {
     e.preventDefault();
+    if (ui.pending) return;
     if (state?.run?.owned) { sendRun('stop'); return; }
     if (!state?.context?.runtimeReady) { send('command', { command: 'setup' }); return; }
     if (!state?.context?.connected) { send('command', { command: 'configureModel' }); return; }
-    if (!$('prompt').value.trim() || ui.pending) return;
-    ui.pending = true; updateComposer();
-    send('startTask', { workflow: $('workflow').value, scope: $('scope').value, prompt: $('prompt').value.trim(), ...(ui.continueFrom && state?.selected ? { continueFrom: state.selected } : {}) });
+    const draft = $('prompt').value;
+    if (!draft.trim()) return;
+    ui.pending = { requestId: crypto.randomUUID(), draft };
+    updateComposer();
+    send('startTask', { requestId: ui.pending.requestId, workflow: $('workflow').value, scope: $('scope').value, prompt: draft.trim(), ...(ui.continueFrom && state?.selected ? { continueFrom: state.selected } : {}) });
   };
   $('search').oninput = e => { ui.query = e.target.value.toLowerCase(); traceSignature = ''; renderTrace(); };
   $('trace-kind').onchange = e => { ui.kind = e.target.value; traceSignature = ''; renderTrace(); };
@@ -491,8 +494,7 @@
     const message = event.data;
     if (message?.type === 'state') {
       const changed = state?.selected !== message.selected;
-      if (changed) { ui.expanded.clear(); ui.selectedTurn = ''; closeInspector(); ui.follow = true; ui.continueFrom = false; taskSignature = ''; traceSignature = ''; reviewSignature = ''; if (ui.pending && message.run) { $('prompt').value = ''; persist(); } }
-      if (message.run?.owned || message.run?.status !== state?.run?.status) ui.pending = false;
+      if (changed) { ui.expanded.clear(); ui.selectedTurn = ''; closeInspector(); ui.follow = true; ui.continueFrom = false; taskSignature = ''; traceSignature = ''; reviewSignature = ''; }
       state = message; render();
     } else if (message?.type === 'historyDeleted') { for (const id of message.ids || []) checkedRuns.delete(id); historySignature = ''; renderHistory();
     } else if (message?.type === 'navigate') chooseTab(message.tab);
@@ -502,9 +504,13 @@
       if (!$('prompt').value.trim()) $('prompt').value = prompts[message.workflow] || '';
       chooseTab('task'); $('prompt').focus(); updateComposer(); persist();
     }
-    else if (message?.type === 'scopeMismatch') { ui.pending = false; text('error-text', message.message); $('error-open-proof').hidden = false; $('error-banner').hidden = false; updateComposer(); }
-    else if (message?.type === 'taskReady') { ui.pending = false; updateComposer(); }
-    else if (message?.type === 'error') { $('error-open-proof').hidden = true; ui.pending = false; text('error-text', message.message); $('error-banner').hidden = false; updateComposer(); }
+    else if (message?.type === 'scopeMismatch') { text('error-text', message.message); $('error-open-proof').hidden = false; $('error-banner').hidden = false; updateComposer(); }
+    else if (message?.type === 'taskReady' && ui.pending && message.requestId === ui.pending.requestId) {
+      if (message.runId && $('prompt').value === ui.pending.draft) { $('prompt').value = ''; persist(); }
+      ui.pending = null;
+      updateComposer();
+    }
+    else if (message?.type === 'error') { $('error-open-proof').hidden = true; text('error-text', message.message); $('error-banner').hidden = false; updateComposer(); }
     else if (message?.type === 'detail' && message.requestId === detailRequest && message.runId === state?.selected) {
       text('inspector-title', message.title); $('inspector-body').replaceChildren(el('pre', message.text, 'detail-text'));
       if (message.truncated) $('inspector-body').append(el('p', 'Preview abbreviated.', 'muted'), button('Open full record ↗', () => sendRun('record', { seq: message.seq }), 'text-button'));

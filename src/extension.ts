@@ -31,7 +31,7 @@ function hasReviewCandidate(agent: Agent): boolean {
 const runCommand = promisify(execFile);
 type Scope = 'file' | 'selection' | 'files' | 'project';
 function tracePath(run: Run): string { return run.traceFile ?? path.join(run.directory, 'trace.jsonl'); }
-interface TaskInput { workflow: Workflow; prompt: string; continueFrom?: string; notes?: NotesPlan }
+interface TaskInput { workflow: Workflow; prompt: string; continueFrom?: string; notes?: NotesPlan; onLaunch?: (runId: string) => void }
 class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
   private panel?: vscode.WebviewPanel;
   private sidebar?: vscode.WebviewView;
@@ -637,6 +637,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
       staging = undefined;
       this.runs.unshift(run); this.selected = id; this.reviewSession = undefined; this.pageSize = 100; this.agentFilter = 'all';
       this.processes.set(id, child); this.ownedRuns.add(id);
+      input?.onLaunch?.(id);
       child.once('spawn', () => {
         if (run.status === 'starting') run.status = 'running';
         run.controllerPid = child.pid;
@@ -754,9 +755,13 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     if (m.type === 'source') return this.openSource(m.file, m.line);
     if (m.type === 'problems') return this.showProblems();
     if (m.type === 'startTask') {
-      if (!isWorkflow(m.workflow) || !['file', 'selection', 'files', 'project'].includes(m.scope) || typeof m.prompt !== 'string' || m.prompt.length > 32000) throw new Error('Choose a workflow, scope and a task of at most 32,000 characters.');
-      try { await this.run(m.scope, undefined, { workflow: m.workflow, prompt: m.prompt, continueFrom: typeof m.continueFrom === 'string' ? m.continueFrom : undefined }); }
-      finally { await origin?.postMessage({ type: 'taskReady' }); }
+      let runId: string | undefined;
+      try {
+        if (!isWorkflow(m.workflow) || !['file', 'selection', 'files', 'project'].includes(m.scope) || typeof m.prompt !== 'string' || m.prompt.length > 32000) throw new Error('Choose a workflow, scope and a task of at most 32,000 characters.');
+        await this.run(m.scope, undefined, { workflow: m.workflow, prompt: m.prompt,
+          continueFrom: typeof m.continueFrom === 'string' ? m.continueFrom : undefined,
+          onLaunch: id => { runId = id; } });
+      } finally { await origin?.postMessage({ type: 'taskReady', requestId: m.requestId, runId }); }
       return;
     }
     if (m.type === 'command') {
