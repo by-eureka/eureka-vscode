@@ -92,15 +92,25 @@ async function proveAndReview(root: string, edits: ProofEdit[], launch: () => Th
 }
 
 async function runFiles(uris: vscode.Uri[]) {
-  // Accept the default autoprove workflow and its default instructions in the two native pickers.
-  let done = false;
-  const launch = Promise.resolve(vscode.commands.executeCommand('eureka.runFiles', uris[0], uris)).finally(() => { done = true; });
-  for (let i = 0; i < 300 && !done; i++) {
-    await delay(200);
-    if (!done) await vscode.commands.executeCommand('workbench.action.acceptSelectedQuickOpenItem');
-  }
-  assert.ok(done, 'The file selection, workflow and instructions were accepted');
-  await launch;
+  const { chromium } = await import('playwright-core');
+  const portFile = path.join(process.env.EUREKA_SMOKE_PROFILE!, 'DevToolsActivePort');
+  const [port] = (await fs.readFile(portFile, 'utf8')).split('\n');
+  assert.match(port, /^\d+$/);
+  const browser = await chromium.connectOverCDP('http://127.0.0.1:' + port);
+  try {
+    const page = browser.contexts().flatMap(context => context.pages()).find(page => page.url().includes('workbench.html'));
+    assert.ok(page, 'Find the isolated VS Code workbench');
+    page.setDefaultTimeout(15000);
+    const widget = page.locator('.quick-input-widget:visible');
+    await vscode.window.showTextDocument(uris[0]);
+    async function chooseWorkflow() {
+      await widget.getByText('Eureka: choose a workflow', { exact: true }).waitFor();
+      await widget.getByText('autoprove', { exact: true }).click();
+      await widget.getByText('Eureka: autoprove', { exact: true }).waitFor();
+      await widget.locator('input:visible').press('Enter');
+    }
+    await Promise.all([vscode.commands.executeCommand('eureka.runFiles', uris[0], uris), chooseWorkflow()]);
+  } finally { await browser.close(); }
 }
 
 async function twoModuleProject(workspace: string, original: ProofEdit) {
