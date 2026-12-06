@@ -45,3 +45,17 @@ test('automatic project discovery bounds metadata and rejects redirected files a
   await assert.rejects(workspaceProject(root), /bounded regular/); // Nonblocking descriptor open must not hang on FIFO.
   assert.equal(await fs.readFile(path.join(outside, 'Proof.lean'), 'utf8'), '-- outside source');
 });
+
+test('project discovery stops at the open workspace even if its parent has a Lake toolchain', async t => {
+  const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'eureka-lake-boundary-'));
+  t.after(() => fs.rm(parent, { recursive: true, force: true }));
+  await fs.writeFile(path.join(parent, 'lean-toolchain'), 'leanprover/lean4:v4.35.0\n');
+  const root = path.join(parent, 'workspace'), nested = path.join(root, 'src');
+  await fs.mkdir(nested, { recursive: true });
+  const src = path.join(nested, 'Demo.lean'); await fs.writeFile(src, 'example : True := trivial\n');
+  assert.equal(await lakeProjectRoot(src, root), undefined);
+  assert.equal(await workspaceProject(root), undefined);
+  await fs.writeFile(path.join(root, 'lean-toolchain'), 'leanprover/lean4:v4.35.0\n');
+  assert.equal(await lakeProjectRoot(src, root), root);
+  assert.equal(await workspaceProject(root), undefined, 'A Lake project still needs configured proof targets');
+});

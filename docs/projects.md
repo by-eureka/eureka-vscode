@@ -21,6 +21,8 @@ In **Eureka: Open Home**, choose **Choose proof file…** to find a configured f
 | Files or a folder in Explorer | The context action selects configured proof files within the selection. |
 | The whole project | **Eureka: Run Workflow on Project** includes every configured proof file. |
 
+You can move the cursor while choosing a workflow. Eureka keeps the passage you originally selected. If the proof file changes before launch, select the passage again.
+
 Verification checks all configured obligations even when you narrow the edit scope. Choose project scope if completing the proof requires edits in several files. For CodeLens, enable **Editor: Code Lens** and let the Lean extension finish processing declarations. You can also use the Command Palette or the sidebar composer. In the composer, Enter sends and Shift+Enter adds a line.
 
 ## Choose a workflow

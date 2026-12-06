@@ -97,10 +97,12 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     register('applyReviewedChanges', () => this.acceptReview(this.reviewSession?.id, undefined, true));
     register('undoReviewedChanges', () => this.undoReview(this.reviewSession?.id));
     register('discardReviewedChanges', () => this.discardReview(this.reviewSession?.id));
-    register('runAtSelection', async (uri: vscode.Uri, range: vscode.Range, workflow: Workflow) => {
+    register('runAtSelection', async (uri: vscode.Uri, range: vscode.Range, workflow: Workflow, version?: number) => {
       this.trusted(); if (!uri || !range || !isWorkflow(workflow) || uri.scheme !== 'file' || !vscode.workspace.getWorkspaceFolder(uri)) throw new Error('Choose a Lean declaration inside your workspace.');
-      const editor = await vscode.window.showTextDocument(uri); editor.selection = new vscode.Selection(range.start, range.end); this.lastLeanEditor = editor;
-      await this.run('selection', [uri], { workflow, prompt: `Run ${workflow} on the selected Lean declaration. Preserve the surrounding project and check the result with Lean.` });
+      const editor = await vscode.window.showTextDocument(uri);
+      if (version !== undefined && editor.document.version !== version) throw new Error('The declaration changed. Select it again before starting the run.');
+      editor.selection = new vscode.Selection(range.start, range.end); this.lastLeanEditor = editor;
+      await this.run('selection', [uri], { workflow, prompt: `Run ${workflow} on the selected Lean declaration. Preserve the surrounding project and check the result with Lean.` }, editor);
     });
     register('runFolder', async (uri?: vscode.Uri) => {
       const root = await this.root(uri ? [uri] : undefined); if (!root) return;
@@ -528,14 +530,17 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     const start = await vscode.window.showQuickPick([{ label: 'Start autoformalization', description: `${plan.sources.length} notes → ${plan.sources.length} Lean modules in ${folder}`, detail: `${(plan.sources.reduce((n, f) => n + Buffer.byteLength(f.text), 0) / 1024).toFixed(0)} KiB of UTF-8 text; uses your configured model and run limits. Review all translations before accepting.` }], { title: 'Notes to Lean', ignoreFocusOut: true });
     if (start) await this.run('project', [vscode.Uri.file(root)], { workflow: 'autoformalize', prompt: notesPrompt(plan), notes: plan });
   }
-  private async run(scope: Scope, uris?: vscode.Uri[], input?: TaskInput) {
+  private async run(scope: Scope, uris?: vscode.Uri[], input?: TaskInput, editor = this.leanEditor()) {
     this.trusted();
     if (this.settingUp) throw new Error('Wait for runtime setup to finish before starting a run.');
     if (this.launching) throw new Error('Another run is being configured. Finish or dismiss its prompts first.');
     this.launching = true;
     let staging: string | undefined;
     try {
-      const editor = this.leanEditor();
+      const range = scope === 'selection' ? editor?.selection : undefined;
+      if (scope === 'selection' && (!range || range.isEmpty)) throw new Error('Select the passage to work on first.');
+      const focus = editor && range ? { version: editor.document.version, text: editor.document.getText(range),
+        firstLine: range.start.line + 1, lastLine: range.end.line + (range.end.character === 0 ? 0 : 1) } : undefined;
       const parent = input?.continueFrom ? this.runs.find(r => r.id === input.continueFrom) : undefined;
       if (parent?.noteSources) throw new Error('Accept the proposed modules, then configure their proof targets before starting a proof follow-up.');
       const root = await this.root(parent?.root ? [vscode.Uri.file(parent.root)] : uris); if (!root) return;
@@ -579,9 +584,8 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
       const prompt = input ? input.prompt : await vscode.window.showInputBox({ title: `Eureka: ${workflow.label}`, prompt: `Instructions for ${files.join(', ')}. Results are saved for review.`, placeHolder: 'Describe the mathematical task or leave empty for the workflow default.' });
       if (prompt === undefined || this.disposed) return;
       let task = prompt || `Run the ${workflow.label} workflow on ${files.join(', ')}. Read the files and check your work with Lean.`;
-      if (scope === 'selection') {
-        if (!editor || editor.selection.isEmpty) throw new Error('Select the passage to work on first.');
-        task += `\n\nFocus on this passage in ${files[0]} (lines ${editor.selection.start.line + 1}–${editor.selection.end.line + 1}). The editable scope is the whole file; review the resulting diff.\n\n${editor.document.getText(editor.selection)}`;
+      if (focus) {
+        task += `\n\nFocus on this passage in ${files[0]} (lines ${focus.firstLine}–${focus.lastLine}). The editable scope is the whole file; review the resulting diff.\n\n${focus.text}`;
       }
       const key = settings.noBearerAuth ? undefined : await this.context.secrets.get(keyId(settings.baseUrl));
       if (!settings.noBearerAuth && !key) throw new Error('Use “Eureka: Configure Model and API Key” to save an API key for this endpoint.');
@@ -606,6 +610,13 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
       await snapshotProject(root, path.join(directory, 'template'), spec, files, notes ? Object.fromEntries(notes.sources.map(s => [s.output, '-- Translation proposal from ' + s.input + '\n'])) : {});
       if (notes) await writeNotesInput(path.join(directory, 'template'), notes);
       await fs.writeFile(path.join(directory, 'run.json'), JSON.stringify(run, null, 2), { mode: 0o600 });
+      if (focus && editor) {
+        const saved = await fs.readFile(path.join(directory, 'template', files[0]), 'utf8');
+        // VS Code omits the UTF-8 BOM and presents consistent line endings in the editor.
+        if (editor.document.version !== focus.version || saved.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n') !== editor.document.getText().replace(/\r\n?/g, '\n')) {
+          throw new Error('The proof file changed. Select the passage again before starting the run.');
+        }
+      }
       if (this.disposed) return;
       const child = launchController(invocation, directory, key, dockerRuntime ? { storage: this.context.globalStorageUri.fsPath, runtime: dockerRuntime } : undefined);
       staging = undefined;
@@ -990,11 +1001,11 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     const selector: vscode.DocumentSelector = [{ scheme: 'file', pattern: '**/*.lean' }];
     this.subscriptions.push(vscode.languages.registerCodeActionsProvider(selector, {
       provideCodeActions: (document, range) => {
-        if (!vscode.workspace.isTrusted) return [];
+        if (!vscode.workspace.isTrusted || !vscode.workspace.getWorkspaceFolder(document.uri)) return [];
         const selected = range.isEmpty ? new vscode.Range(range.start.line, 0, range.start.line, document.lineAt(range.start.line).text.length) : range;
         return [['Prove', 'autoprove'], ['Explain', 'learn'], ['Refactor', 'refactor']].map(([title, workflow]) => {
           const action = new vscode.CodeAction(`Eureka: ${title} this Lean code`, vscode.CodeActionKind.RefactorRewrite);
-          action.command = { command: 'eureka.runAtSelection', title: action.title, arguments: [document.uri, selected, workflow] }; return action;
+          action.command = { command: 'eureka.runAtSelection', title: action.title, arguments: [document.uri, selected, workflow, document.version] }; return action;
         });
       },
     }, { providedCodeActionKinds: [vscode.CodeActionKind.RefactorRewrite] }));
@@ -1008,7 +1019,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
         const visit = (symbol: vscode.DocumentSymbol | vscode.SymbolInformation) => {
           const range = 'selectionRange' in symbol ? symbol.range : symbol.location.range;
           if (lenses.length < 900 && [vscode.SymbolKind.Function, vscode.SymbolKind.Method, vscode.SymbolKind.Constant].includes(symbol.kind)) {
-            for (const [title, workflow] of [['Prove', 'autoprove'], ['Explain', 'learn'], ['Refactor', 'refactor']]) lenses.push(new vscode.CodeLens(new vscode.Range(range.start, range.start), { title: `Eureka: ${title}`, command: 'eureka.runAtSelection', arguments: [document.uri, range, workflow] }));
+            for (const [title, workflow] of [['Prove', 'autoprove'], ['Explain', 'learn'], ['Refactor', 'refactor']]) lenses.push(new vscode.CodeLens(new vscode.Range(range.start, range.start), { title: `Eureka: ${title}`, command: 'eureka.runAtSelection', arguments: [document.uri, range, workflow, version] }));
           }
           if ('children' in symbol) symbol.children.forEach(visit);
         };
@@ -1016,7 +1027,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
         const supplemental = await leanLemmaRanges(document, token);
         for (const range of supplemental) {
           if (lenses.some(l => l.range.start.line === range.start.line)) continue;
-          for (const [title, workflow] of [['Prove', 'autoprove'], ['Explain', 'learn'], ['Refactor', 'refactor']]) lenses.push(new vscode.CodeLens(new vscode.Range(range.start, range.start), { title: `Eureka: ${title}`, command: 'eureka.runAtSelection', arguments: [document.uri, range, workflow] }));
+          for (const [title, workflow] of [['Prove', 'autoprove'], ['Explain', 'learn'], ['Refactor', 'refactor']]) lenses.push(new vscode.CodeLens(new vscode.Range(range.start, range.start), { title: `Eureka: ${title}`, command: 'eureka.runAtSelection', arguments: [document.uri, range, workflow, version] }));
         }
         return token.isCancellationRequested || document.version !== version ? [] : lenses;
       },
