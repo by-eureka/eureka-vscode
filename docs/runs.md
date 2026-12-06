@@ -21,10 +21,10 @@ Recheck the proof after changing dependencies or the project around it. A verifi
 ## Review, accept and undo
 
 1. Open **Review changes**. Inspect the file list, verification label and diff. **Full comparison** opens two read-only plaintext snapshots so reviewing generated Lean doesn't run it.
-2. Choose **Accept & save** for the selected file or **Accept all & save** for a multi-file review. Acceptance writes executable Lean source into the open project. Normal Lean tooling may elaborate it. **Discard changes** dismisses the proposal and keeps the saved run available under **Review again**.
+2. Choose **Accept & save** for the selected file or **Accept all & save** for a multi-file review. After saving part of a result, the Task tab shows how many files you accepted. Choose **Continue review** to open the remaining changes. Acceptance writes executable Lean source into the open project. Normal Lean tooling may elaborate it. **Discard changes** dismisses the proposal and keeps the saved run available under **Review again**.
 3. Use **Undo accepted changes** to restore the previous contents. An edit made since acceptance can prevent automatic Undo. If the project changed during a review, reopen its folder, choose **Refresh comparison** and inspect the current diff.
 
-**Continue from this result** starts a new model run with its own copy of the saved candidate and the same proof files. Once it starts, you can delete the earlier run. If the candidate is missing or its recorded checksum has changed, Eureka stops before contacting the model.
+When a lead attempt saves a candidate in a workspace proof run, **Continue from this result** starts a new model run with its own copy and the same proof files. Once it starts, you can delete the earlier run. If the candidate is missing or its recorded checksum has changed, Eureka stops before contacting the model.
 
 ## Find a previous run
 

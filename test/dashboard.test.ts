@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Script } from 'node:vm';
 import { JSDOM } from 'jsdom';
+import { groupTurns, normalizeEvent } from '../src/trace';
 import { reviewState, workbenchState } from './fixtures';
 const dashboardPath = path.resolve(__dirname, '../../media/dashboard.js');
 const dashboardScript = new Script(fs.readFileSync(dashboardPath, 'utf8'), { filename: pathToFileURL(dashboardPath).href });
@@ -353,6 +354,78 @@ test('home workflow drafts preserve existing instructions and untrusted setup co
   post({ type: 'composeWorkflow', workflow: 'formalize' }); assert.equal(prompt.value, 'Keep my argument'); assert.equal(doc.getElementById('task-view')!.hidden, false); assert.equal(doc.activeElement, prompt);
   assert.ok(!messages.some(m => m.type === 'startTask'));
   dom.window.close();
+});
+
+test('trace filters preserve actual tool verdicts, unfinished calls and provider retries', t => {
+  const { dom, post, messages } = harness('trace');
+  t.after(() => dom.window.close());
+  const state = workbenchState(0), doc = dom.window.document;
+  const events = [
+    { event: 'request_retry', reason: 'provider busy' },
+    { event: 'model', turn: 1 },
+    { event: 'tool', name: 'lean_check', arguments: '{"path":"Demo.lean"}',
+      output: JSON.stringify([{ success: true }, { success: false }, { raw: '#check Nat' }]) },
+    { event: 'model', turn: 2 },
+    { event: 'tool', name: 'shell', arguments: '{"command":"lake build"}', output: '--- exit status: 7 ---' },
+    { event: 'model', turn: 3 },
+    { event: 'tool', name: 'write_file', arguments: '{"path":"Demo.lean","content":"example : True := trivial"}' },
+    { event: 'tool_start', name: 'lean_sync', call_id: 'in-progress', arguments: '{"path":"Demo.lean"}' },
+  ];
+  state.turns = groupTurns(events.map((e, i) => normalizeEvent(i + 1, { ...e, ts_ms: i, attempt: 'lead' })));
+  state.events = events.length; post(state);
+  const keys = () => [...doc.querySelectorAll<HTMLElement>('.turn-row')].map(r => r.dataset.key);
+  function filter(kind: string) {
+    const control = doc.querySelector<HTMLSelectElement>('#trace-kind')!;
+    control.value = kind; control.dispatchEvent(new dom.window.Event('change'));
+  }
+  function expand(key: string) { doc.querySelector<HTMLButtonElement>('[data-key="' + key + '"] .turn-summary')!.click(); }
+  filter('errors');
+  assert.deepEqual(keys(), ['lead#0', 'lead#1', 'lead#2']);
+  expand('lead#0'); doc.querySelector<HTMLButtonElement>('.event-row')!.click();
+  assert.equal(messages.at(-1).kind, 'raw'); assert.equal(messages.at(-1).seq, 1);
+  expand('lead#1'); expand('lead#2');
+  const warning = [...doc.querySelectorAll('.tool-row')].filter(r => r.querySelector('.activity-dot.warning'));
+  assert.deepEqual(warning.map(r => r.querySelector('.tool-description')?.textContent), ['1/3 succeeded · 1 without a verdict', 'lake build']);
+  filter('edits'); assert.deepEqual(keys(), ['lead#3']);
+  expand('lead#3');
+  assert.equal(doc.querySelector('.activity-dot.running')?.parentElement?.querySelector('.tool-name')?.textContent, 'Check Lean');
+  filter('lean'); assert.deepEqual(keys(), ['lead#1', 'lead#3']);
+  const search = doc.querySelector<HTMLInputElement>('#search')!;
+  search.value = 'DEMO.LEAN'; search.dispatchEvent(new dom.window.Event('input'));
+  assert.deepEqual(keys(), ['lead#1', 'lead#3']);
+  search.value = 'missing.lean'; search.dispatchEvent(new dom.window.Event('input'));
+  assert.deepEqual(keys(), []); assert.equal(doc.getElementById('trace-empty')!.hidden, false);
+});
+
+test('keyboard access to the token chart opens the selected model record and its full reply', t => {
+  const { dom, post, messages } = harness('trace');
+  t.after(() => dom.window.close());
+  const state = workbenchState(2), doc = dom.window.document;
+  state.turns[1].model.data.usage = undefined;
+  post(state);
+  // jsdom has no viewport. Record which rendered turn the browser is asked to reveal.
+  let scrolled: Element | undefined;
+  dom.window.HTMLElement.prototype.scrollIntoView = function () { scrolled = this; };
+  const chart = () => doc.querySelectorAll<SVGRectElement>('#activity-map rect')[1];
+  const before = messages.length;
+  chart().dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Tab' }));
+  assert.equal(messages.length, before);
+  for (const key of ['Enter', ' ']) {
+    chart().dispatchEvent(new dom.window.KeyboardEvent('keydown', { key, cancelable: true }));
+    assert.equal(scrolled?.getAttribute('data-key'), state.turns[1].key);
+    assert.equal(messages.at(-1).kind, 'answer'); assert.equal(messages.at(-1).seq, state.turns[1].model.seq);
+    assert.equal(doc.querySelector('.turn-row.selected .turn-summary')!.getAttribute('aria-expanded'), 'true');
+  }
+  const requestTab = [...doc.querySelectorAll<HTMLButtonElement>('.detail-tab')].find(b => b.textContent === 'Request')!;
+  requestTab.click();
+  const request = messages.at(-1);
+  assert.equal(request.kind, 'request');
+  post({ type: 'detail', runId: state.selected, requestId: request.requestId, seq: request.seq,
+    title: 'Model request', text: 'abbreviated request body', truncated: true });
+  assert.equal(doc.querySelector('.detail-text')?.textContent, 'abbreviated request body');
+  doc.querySelector<HTMLButtonElement>('#inspector-body button')!.click();
+  assert.equal(messages.at(-1).type, 'record'); assert.equal(messages.at(-1).seq, request.seq);
+  assert.equal(messages.at(-1).runId, state.selected);
 });
 
 test('the trace distinguishes a raw Lean reply from a failed command', () => {
