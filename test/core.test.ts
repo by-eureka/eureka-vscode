@@ -207,3 +207,54 @@ test('a complete event after an oversized record still has its own offset, turn 
   assert.equal(turn.calls[0].end?.data.call_id, 'after-limit');
   assert.equal(turn.calls[0].start, undefined);
 });
+
+test('stream previews retain the first complete delta at the 64 KiB boundary', async t => {
+  const root = await temp(t), file = path.join(root, 'stream-0001.jsonl');
+  const delta = (text: string) => JSON.stringify({ try: 1, data: JSON.stringify({ type: 'response.output_text.delta', delta: text }) }) + '\n';
+  const first = delta('∀'), second = delta('β');
+  const padding = (n: number) => JSON.stringify({ data: { type: 'response.completed', padding: 'x'.repeat(n) } }) + '\n';
+  const tail = first + second + padding(65536 - Buffer.byteLength(first + second + padding(0)));
+  const prefix = delta('outside the window');
+  await fs.writeFile(file, prefix + tail);
+  assert.deepEqual(await streamPreview(file), { kind: 'output text', text: '∀β', bytes: Buffer.byteLength(prefix + tail) });
+
+  // Move the left edge one byte into the first retained record.
+  await fs.appendFile(file, ' ');
+  assert.equal((await streamPreview(file)).text, 'β');
+
+  const unfinished = JSON.stringify({ data: { type: 'response.output_text.delta', delta: 'x'.repeat(70000) } }).slice(0, -2);
+  await fs.writeFile(file, unfinished);
+  assert.deepEqual(await streamPreview(file), { kind: 'output text', text: '', bytes: Buffer.byteLength(unfinished) });
+  await fs.appendFile(file, '}}\n' + second);
+  assert.equal((await streamPreview(file)).text, 'β');
+});
+
+test('history can reopen each record when a page fits exactly one event', async t => {
+  const root = await temp(t), file = path.join(root, 'trace.jsonl');
+  const rows = ['α', 'β', 'γ', 'δ'].map(text => JSON.stringify(event('model', { turn: 1, text })) + '\n');
+  const lineBytes = Buffer.byteLength(rows[0]);
+  const original = { ...TRACE_LIMITS };
+  t.after(() => { Object.assign(TRACE_LIMITS, original); });
+  TRACE_LIMITS.maxLineBytes = lineBytes;
+  TRACE_LIMITS.maxEvents = 1;
+  await fs.writeFile(file, rows.join(''));
+  const reader = new TraceReader(file);
+  while (reader.offset < Buffer.byteLength(rows.join(''))) {
+    const before = reader.offset;
+    await reader.read();
+    assert.ok(reader.offset > before, 'each complete row advances the live cursor');
+  }
+  assert.equal(reader.events[0].data.text, 'δ');
+  for (let index = rows.length - 2; index >= 0; index--) {
+    assert.ok(reader.hasEarlier);
+    await reader.previousPage();
+    assert.equal(reader.visibleEvents.length, 1);
+    const [entry] = reader.visibleEvents;
+    assert.equal(entry.offset, index * lineBytes);
+    assert.equal(entry.length, lineBytes);
+    assert.deepEqual(await reader.rawEvent(entry.seq), JSON.parse(rows[index]));
+  }
+  assert.equal(reader.hasEarlier, false);
+  reader.clearHistory();
+  assert.equal(reader.visibleEvents[0].data.text, 'δ');
+});
