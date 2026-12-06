@@ -66,11 +66,21 @@ def main():
             raise ValueError(f'Prepare dependencies first: {packages}')
     base = args.demo.resolve() / 'datasets'
     statements = json.loads(fetch(args.cache, 'IdanDavidovich/StochBench', STOCH, 'statements.json').read_text())
+    questions = {38: 'q38_coupon_collector_expected', 57: 'q57_doob_martingale'}
+    selected = [row for row in statements if row['question_id'] in questions]
+    if sorted(row['question_id'] for row in selected) != sorted(questions):
+        raise ValueError('Expected one StochBench statement for each selected question')
+    statements_by_id = {row['question_id']: row for row in selected}
+    parquet = fetch(args.cache, 'Debargha/leetcode-rust-lean', LEET, 'data/programs/train.parquet')
+    tasks = ['add-digits', 'reverse-integer']
+    rows = pq.read_table(parquet, filters=[('task_id', 'in', tasks)]).to_pylist()
+    if sorted(row['task_id'] for row in rows) != tasks:
+        raise ValueError('Expected exactly two selected program rows, one per task')
     fresh(base / 'licenses/StochBench.txt', fetch(args.cache, 'IdanDavidovich/StochBench', STOCH, 'LICENSE.txt').read_text())
     fresh(base / 'licenses/leetcode-rust-lean.txt', fetch(args.cache, 'Debargha/leetcode-rust-lean', LEET, 'LICENSE').read_text())
     projects = []
-    for number, name in [(38, 'q38_coupon_collector_expected'), (57, 'q57_doob_martingale')]:
-        row = next(s for s in statements if s['question_id'] == number)
+    for number, name in questions.items():
+        row = statements_by_id[number]
         root = base / 'stochbench' / f'q{number}'; projects.append(root)
         prelude = 'import Mathlib\n\nopen MeasureTheory ProbabilityTheory Filter\nopen scoped ENNReal NNReal Topology\n\nnamespace StochDemo\n'
         if number == 57:
@@ -80,11 +90,6 @@ def main():
         attribution = f'Source: https://huggingface.co/datasets/IdanDavidovich/StochBench\nRevision: {STOCH}\nAttribution: StochBench authors. License: CC BY-NC-SA 4.0; see ../../licenses/StochBench.txt.\n'
         fresh(root / 'README.md', f'# StochBench Q{number}\n\nOpen `Proofs/Solution.lean` and use Eureka CodeLens. Dataset statement wrapped in a namespace, ported from upstream Lean 4.30 to this prepared Lean 4.35/Mathlib project. Proof holes remain intentional.\n\n' + attribution)
         fresh(base / 'notes' / f'StochBench-Q{number}.md', f'# StochBench Q{number}\n\n' + row['informal_statement'] + '\n\n' + attribution)
-    parquet = fetch(args.cache, 'Debargha/leetcode-rust-lean', LEET, 'data/programs/train.parquet')
-    tasks = ['add-digits', 'reverse-integer']
-    rows = pq.read_table(parquet, filters=[('task_id', 'in', tasks)]).to_pylist()
-    if sorted(row['task_id'] for row in rows) != tasks:
-        raise ValueError('Expected exactly two selected program rows, one per task')
     for row in rows:
         task = row['task_id']; root = base / 'leetcode' / task; projects.append(root)
         namespace = row['lean_function'].rsplit('.', 1)[0]
