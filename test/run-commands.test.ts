@@ -176,6 +176,32 @@ test('the dashboard opens the selected run log and reads the original failed too
   assert.equal(x.launch.mock.callCount(), 1);
 });
 
+test('the dashboard opens the configured proof target and reports invalid selections in the panel', async t => {
+  const x = await setup(t);
+  const panel = host.window.createWebviewPanel();
+  t.mock.method(host.window, 'createWebviewPanel', () => panel);
+  let receive!: (message: unknown) => void;
+  t.mock.method(panel.webview, 'onDidReceiveMessage', (listener: typeof receive) => { receive = listener; return host.resource(); });
+  const posted = t.mock.method(panel.webview, 'postMessage');
+  const opened = t.mock.method(host.window, 'showTextDocument');
+  await command('openDashboard');
+
+  for (const [file, expected] of [[undefined, 'Choose a configured proof file.'], ['lakefile.lean', 'This file is no longer a configured proof target. Refresh the project picker.']] as const) {
+    receive({ type: 'openProofFile', root: x.root, file });
+    await t.waitFor(() => assert.ok(posted.mock.calls.some(call => {
+      const message = call.arguments[0] as { type?: string; message?: string };
+      return message.type === 'error' && message.message === expected;
+    })));
+  }
+  assert.equal(opened.mock.callCount(), 0);
+  receive({ type: 'openProofFile', root: x.root, file: 'Proofs/Solution.lean' });
+  await t.waitFor(async () => {
+    assert.equal(opened.mock.callCount(), 1);
+    assert.equal(await fs.realpath(opened.mock.calls[0].arguments[0].fsPath), await fs.realpath(x.file.fsPath));
+  });
+  assert.equal(x.launch.mock.callCount(), 0);
+});
+
 test('dashboard Stop only interrupts the controller displayed by the sending view', async t => {
   const x = await setup(t);
   const panel = host.window.createWebviewPanel();
