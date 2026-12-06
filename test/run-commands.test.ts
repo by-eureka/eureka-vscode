@@ -1,5 +1,7 @@
 import * as assert from 'node:assert/strict';
 import { ChildProcess } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { candidateReceipt } from '../src/candidate';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -16,7 +18,7 @@ const command = (name: string, ...args: unknown[]) => host.handlers.get('eureka.
 type SavedRun = { id: string; status: string; directory: string; files: string[]; exitCode?: number };
 const errorMessage = () => host.window.showErrorMessage.mock.calls.at(-1)?.arguments[0] ?? '';
 
-async function setup(t: TestContext) {
+async function setup(t: TestContext, seedHistory?: (root: string, storage: string, state: Map<string, unknown>) => Promise<void>) {
   const { storage, state, context } = await profile(t);
   const root = path.join(storage, 'project');
   await fs.cp(path.resolve('test/fixtures/core'), root, { recursive: true });
@@ -42,6 +44,7 @@ async function setup(t: TestContext) {
     assert.equal((await saved(dir)).status, expected);
   };
   const file = host.Uri.file(path.join(root, 'Proofs/Solution.lean'));
+  await seedHistory?.(root, storage, state);
   activate(context);
   return { root, file, storage, state, context, launch, pipe, child, workflow, input, settings, records, waitForStatus, preflight };
 }
@@ -411,4 +414,171 @@ test('a UTF-8 BOM and CRLF source preserve the passage as shown in the editor', 
   assert.ok(prompt.endsWith('\n\ntheorem'));
   assert.deepEqual(await fs.readFile(path.join(directory, 'template/Proofs/Solution.lean')), await fs.readFile(x.file.fsPath));
   x.child.emit('close', 0); await x.waitForStatus(directory, 'completed');
+});
+
+async function composer(t: TestContext) {
+  const panel = host.window.createWebviewPanel();
+  t.mock.method(host.window, 'createWebviewPanel', () => panel);
+  let receive!: (message: unknown) => void;
+  t.mock.method(panel.webview, 'onDidReceiveMessage', (listener: typeof receive) => { receive = listener; return host.resource(); });
+  let ready = 0;
+  const errors: string[] = [];
+  t.mock.method(panel.webview, 'postMessage', async (message: { type: string; message: string }) => {
+    if (message.type === 'taskReady') ready++;
+    if (message.type === 'error') errors.push(message.message);
+    return true;
+  });
+  await command('openDashboard');
+  return async (continueFrom: string, scope = 'project') => {
+    const previous = ready;
+    errors.length = 0;
+    receive({ type: 'startTask', workflow: 'autoprove', scope, prompt: 'Try induction on the saved proof.', continueFrom });
+    await t.waitFor(() => assert.equal(ready, previous + 1), { timeout: 3000, interval: 5 });
+    return errors;
+  };
+}
+
+async function savedCandidate(t: TestContext, multiple: boolean, withCandidate = true) {
+  const id = randomUUID(), files = ['Proofs/Solution.lean', ...(multiple ? ['Proofs/Helper.lean'] : [])];
+  const text = (file: string) => '-- captured proof from ' + file + '\nexample : True := trivial\n';
+  let directory!: string, artifact!: string;
+  const x = await setup(t, async (root, storage, state) => {
+    directory = path.join(storage, 'runs', id);
+    artifact = path.join(directory, multiple ? 'candidate' : 'candidate.lean');
+    await fs.mkdir(directory, { recursive: true });
+    if (multiple) {
+      await fs.writeFile(path.join(root, files[1]), 'example : True := by sorry\n');
+      await fs.writeFile(path.join(root, 'proof-files.json'), JSON.stringify(files));
+    }
+    if (withCandidate) {
+      for (const file of files) {
+        const target = multiple ? path.join(artifact, file) : artifact;
+        await fs.mkdir(path.dirname(target), { recursive: true }); await fs.writeFile(target, text(file));
+      }
+      await fs.writeFile(path.join(directory, 'trace.jsonl'), [
+        { event: 'attempt_start', attempt: 'lead', role: 'Lead' },
+        { event: 'attempt_end', attempt: 'lead', status: 'verified', candidate: artifact },
+      ].map(e => JSON.stringify({ ...e, ts_ms: 1 })).join('\n') + '\n');
+    }
+    const run = { id, root, directory, files, workflow: 'autoprove', status: 'completed', started: 1,
+      receipts: { lead: candidateReceipt('verified', files.map(file => ({ file, text: text(file) }))) } };
+    await fs.writeFile(path.join(directory, 'run.json'), JSON.stringify(run));
+    state.set('runs', [run]);
+  });
+  return { ...x, id, files, text, directory, artifact };
+}
+
+for (const multiple of [false, true]) {
+  test('a follow-up keeps its own ' + (multiple ? 'multi-file' : 'single-file') + ' seed after the parent run is removed', async t => {
+    const x = await savedCandidate(t, multiple);
+    const send = await composer(t);
+    await send(x.id, multiple ? 'selection' : 'project');
+    assert.equal(x.launch.mock.callCount(), 1, errorMessage());
+    try {
+      const [invocation, dir] = x.launch.mock.calls[0].arguments;
+      assert.ok(invocation && dir);
+      const index = invocation.args.indexOf('--seed');
+      assert.ok(index >= 0);
+      const seed = invocation.args[index + 1];
+      assert.equal(JSON.parse(await fs.readFile(path.join(dir, 'run.json'), 'utf8')).parentRun, x.id);
+      await fs.rm(x.directory, { recursive: true });
+      for (const file of x.files) {
+        assert.equal(await fs.readFile(multiple ? path.join(seed, file) : seed, 'utf8'), x.text(file));
+        assert.equal(await fs.readFile(path.join(dir, 'template', file), 'utf8'), await fs.readFile(path.join(x.root, file), 'utf8'));
+      }
+    } finally { x.child.emit('close', 0); await x.waitForStatus(x.records()[0].directory, 'completed'); }
+    const childId = x.records()[0].id;
+    await deactivate(); x.state.clear(); activate(x.context);
+    x.workflow.mock.mockImplementationOnce(async () => undefined);
+    await command('switchRun');
+    const reopened = x.state.get('runs') as (SavedRun & { parentRun?: string })[];
+    assert.deepEqual(reopened.map(run => [run.id, run.parentRun]), [[childId, x.id]]);
+  });
+}
+
+test('missing history or a run without a saved result never starts a fresh paid attempt', async t => {
+  const x = await savedCandidate(t, false, false), send = await composer(t);
+  try {
+    for (const id of [randomUUID(), x.id]) {
+      await send(id);
+      assert.equal(x.launch.mock.callCount(), 0, 'A follow-up needs its selected saved result');
+      assert.deepEqual(x.records().map(run => run.id), [x.id]);
+    }
+  } finally { if (x.launch.mock.callCount()) x.child.emit('close', 1); }
+});
+
+test('a modified saved candidate is refused before staging or launching the next controller', async t => {
+  const x = await savedCandidate(t, false), send = await composer(t);
+  await fs.appendFile(x.artifact, '-- edited after verification\n');
+  const errors = await send(x.id);
+  assert.equal(x.launch.mock.callCount(), 0);
+  await t.waitFor(() => assert.match(errors.join(' '), /changed after capture/i));
+  assert.deepEqual(await fs.readdir(path.dirname(x.directory)), [x.id]);
+});
+
+test('Notes to Lean stages the selected UTF-8 notes and proposed modules for review', async t => {
+  const x = await setup(t), notes = path.join(x.storage, 'notes');
+  await fs.mkdir(notes);
+  const text = 'For every n ∈ ℕ, n + 0 = n.\n';
+  await fs.writeFile(path.join(notes, 'sums.md'), text);
+  const dialog = t.mock.method(host.window, 'showOpenDialog', async () => [host.Uri.file(notes)]);
+  x.workflow.mock.mockImplementationOnce(async () => 'Select a notes folder');
+  x.input.mock.mockImplementation(async options => {
+    if (options.title === 'Formalization instructions') return 'Use Nat.add_zero.';
+    assert.equal(options.value, 'Proofs/FormalizedNotes');
+    assert.ok(options.validateInput!('Other/Notes')); assert.equal(options.validateInput!('Proofs/Notes'), undefined);
+    return 'Proofs/Notes';
+  });
+  await command('autoformalizeNotes');
+  assert.equal(dialog.mock.callCount(), 1);
+  assert.equal(x.launch.mock.callCount(), 1, errorMessage());
+  const [invocation, directory] = x.launch.mock.calls[0].arguments; assert.ok(invocation && directory);
+  try {
+    const template = path.join(directory, 'template'), output = 'Proofs/Notes/Note1_sums.lean';
+    const run = JSON.parse(await fs.readFile(path.join(directory, 'run.json'), 'utf8'));
+    const metadata = { name: 'sums.md', hash: createHash('sha256').update(text).digest('hex'), output };
+    assert.deepEqual(run.noteSources, [metadata]); assert.deepEqual(run.newFiles, [output]);
+    assert.equal(run.prompt, 'Use Nat.add_zero.');
+    assert.equal(invocation.args[invocation.args.indexOf('--workflow') + 1], 'autoformalize');
+    const [source] = JSON.parse(await fs.readFile(path.join(template, 'EurekaNotesInput/manifest.json'), 'utf8'));
+    assert.deepEqual(source, { ...metadata, input: 'EurekaNotesInput/Source1.md' });
+    assert.equal(await fs.readFile(path.join(template, source.input), 'utf8'), text);
+    assert.match(await fs.readFile(path.join(template, output), 'utf8'), /Source1.md/);
+    assert.match(await fs.readFile(path.join(template, 'EurekaVSCode/Anchor.lean'), 'utf8'), /theorem notesAnchor/);
+    await assert.rejects(fs.stat(path.join(x.root, output)), { code: 'ENOENT' });
+  } finally { x.child.emit('close', 0); await x.waitForStatus(directory, 'completed'); }
+});
+
+test('declining note translation or selecting an existing module preserves the project', async t => {
+  const x = await setup(t);
+  const note = host.Uri.file(path.join(x.storage, 'sums.txt'));
+  await fs.writeFile(note.fsPath, 'Add zero.');
+  x.workflow.mock.mockImplementation(async () => undefined);
+  x.input.mock.mockImplementation(async options => options.title === 'Formalization instructions' ? '' : 'Proofs');
+  await command('autoformalizeNotes', note);
+  assert.equal(x.workflow.mock.callCount(), 1);
+  const existing = path.join(x.root, 'Proofs/Note1_sums.lean');
+  await fs.writeFile(existing, 'example : True := trivial\n');
+  await command('autoformalizeNotes', undefined, [note]);
+  assert.match(errorMessage(), /already exists/);
+  assert.equal(await fs.readFile(existing, 'utf8'), 'example : True := trivial\n');
+  assert.equal(x.launch.mock.callCount(), 0); assert.deepEqual(x.records(), []);
+});
+
+test('closing the extension stops its controller and reopens the saved run as stopped', async t => {
+  const x = await setup(t);
+  x.workflow.mock.mockImplementation(async (_items, options) =>
+    options.title === 'Eureka: select proof files' ? ['Proofs/Solution.lean'] : { label: 'autoprove' });
+  await command('runFiles');
+  assert.equal(x.launch.mock.callCount(), 1, errorMessage());
+  const [, directory] = x.launch.mock.calls[0].arguments; assert.ok(directory);
+  x.child.emit('spawn'); await x.waitForStatus(directory, 'running');
+  x.pipe.once('finish', () => x.child.emit('close', 0));
+  await deactivate();
+  assert.ok(x.pipe.writableFinished);
+  await x.waitForStatus(directory, 'stopped');
+  x.state.clear(); activate(x.context);
+  x.workflow.mock.mockImplementationOnce(async () => undefined);
+  await command('switchRun');
+  assert.deepEqual(x.records().map(r => [r.directory, r.status]), [[directory, 'stopped']]);
 });

@@ -6,7 +6,7 @@ import { execFile, ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
 import { buildInvocation, controllerEnv, endpoint, keyId, RunSettings } from './invocation';
 import { launchController, rejectedBeforeRun, stopController } from './controller';
-import { CandidateReceipt, candidateReceipt, checkCandidateReceipt, reviewDocumentName, sourceHash } from './candidate';
+import { CandidateReceipt, CandidateSource, candidateReceipt, checkCandidateReceipt, reviewDocumentName, sourceHash } from './candidate';
 import { containedFile, inside, readArtifact, sourceTarget } from './paths';
 import { exists, leanFiles, projectSpec, ProjectSpec, snapshotProject } from './project';
 import { Data, groupTurns, reasoningText, streamPreview, TRACE_LIMITS, TraceReader } from './trace';
@@ -537,11 +537,13 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     this.launching = true;
     let staging: string | undefined;
     try {
-      const range = scope === 'selection' ? editor?.selection : undefined;
-      if (scope === 'selection' && (!range || range.isEmpty)) throw new Error('Select the passage to work on first.');
+      const parent = input?.continueFrom ? this.runs.find(r => r.id === input.continueFrom) : undefined;
+      if (input?.continueFrom && !parent) throw new Error('The selected run is no longer available for a follow-up.');
+      const useSelection = !parent && scope === 'selection';
+      const range = useSelection ? editor?.selection : undefined;
+      if (useSelection && (!range || range.isEmpty)) throw new Error('Select the passage to work on first.');
       const focus = editor && range ? { version: editor.document.version, text: editor.document.getText(range),
         firstLine: range.start.line + 1, lastLine: range.end.line + (range.end.character === 0 ? 0 : 1) } : undefined;
-      const parent = input?.continueFrom ? this.runs.find(r => r.id === input.continueFrom) : undefined;
       if (parent?.noteSources) throw new Error('Accept the proposed modules, then configure their proof targets before starting a proof follow-up.');
       const root = await this.root(parent?.root ? [vscode.Uri.file(parent.root)] : uris); if (!root) return;
       if (((!this.dockerMode() && !this.settings(root).harnessPath) || (this.dockerMode() && this.settings(root).image === 'eureka-lean:dev')) && !(await this.setup(true))) return;
@@ -593,14 +595,15 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
       if (dirty) throw new Error('Save modified project documents before starting so the run uses the source shown in your editor.');
       const id = randomUUID(), directory = path.join(this.context.globalStorageUri.fsPath, 'runs', id);
       const invocation = buildInvocation(settings, directory, workflow.label, task, refute);
+      let seed: CandidateSource[] | undefined;
       if (parent) {
-        if (parent.root !== root || this.processes.has(parent.id) || files.length !== parent.files.length || files.some(f => !parent.files.includes(f))) throw new Error('A follow-up must use the same project and proof files as its completed task.');
+        if (parent.root !== root || this.processes.has(parent.id)) throw new Error('A follow-up must use the same project and proof files as its completed task.');
         const agent = await this.bestCandidate(parent);
-        if (agent?.candidate) {
-          const captured = await Promise.all(files.map(async file => ({ file, text: await readArtifact(parent.directory, files.length > 1 ? path.join(agent.candidate!, file) : agent.candidate!, 4 * 1024 * 1024) })));
-          checkCandidateReceipt(parent.receipts?.[agent.id], captured);
-          invocation.args.push('--seed', agent.candidate);
-        }
+        if (!agent?.candidate) throw new Error('The selected run has no saved proof candidate to continue from.');
+        const artifact = agent.candidate;
+        seed = await Promise.all(files.map(async file => ({ file, text: await readArtifact(parent.directory,
+          files.length > 1 ? path.join(artifact, file) : artifact, 4 * 1024 * 1024) })));
+        checkCandidateReceipt(parent.receipts?.[agent.id], seed);
       }
       const run: Run = { id, directory, root, files, newFiles: notes?.sources.map(s => s.output), noteSources: notes?.sources.map(({ name, hash, output }) => ({ name, hash, output })), prompt: notes ? (notes.instructions || `Formalize ${notes.sources.length} notes into ${notes.folder}`) : task, parentRun: parent?.id, workflow: workflow.label, model: settings.model, started: Date.now(), status: 'starting' };
       if (dockerRuntime) run.dockerContainer = containerName(directory);
@@ -609,6 +612,15 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
       await fs.mkdir(path.join(directory, 'store'), { recursive: true, mode: 0o700 });
       await snapshotProject(root, path.join(directory, 'template'), spec, files, notes ? Object.fromEntries(notes.sources.map(s => [s.output, '-- Translation proposal from ' + s.input + '\n'])) : {});
       if (notes) await writeNotesInput(path.join(directory, 'template'), notes);
+      if (seed) {
+        const seedPath = path.join(directory, seed.length === 1 ? 'seed.lean' : 'seed');
+        for (const source of seed) {
+          const target = seed.length === 1 ? seedPath : path.join(seedPath, source.file);
+          await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+          await fs.writeFile(target, source.text, { flag: 'wx', mode: 0o600 });
+        }
+        invocation.args.push('--seed', seedPath);
+      }
       await fs.writeFile(path.join(directory, 'run.json'), JSON.stringify(run, null, 2), { mode: 0o600 });
       if (focus && editor) {
         const saved = await fs.readFile(path.join(directory, 'template', files[0]), 'utf8');

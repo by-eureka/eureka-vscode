@@ -11,13 +11,7 @@ const command = (name: string) => host.handlers.get('eureka.' + name)!();
 const uri = host.Uri.file;
 const lines = (events: Data[]) => events.map(e => JSON.stringify({ attempt: 'lead', ts_ms: 1, ...e })).join('\n') + '\n';
 
-function dashboard(t: TestContext) {
-  const panel = host.window.createWebviewPanel();
-  t.mock.method(host.window, 'createWebviewPanel', () => panel);
-  t.mock.method(host.workspace, 'getConfiguration', () => ({
-    get: (key: string, fallback?: unknown) => key === 'baseUrl' ? 'https://model.example.test' : key === 'noBearerAuth' ? true : fallback,
-    update: async () => {},
-  }));
+function observeView(t: TestContext, panel: ReturnType<typeof host.window.createWebviewPanel>) {
   let receive!: (message: Data) => void;
   const states: Data[] = [];
   t.mock.method(panel.webview, 'onDidReceiveMessage', (listener: typeof receive) => { receive = listener; return host.resource(); });
@@ -28,6 +22,50 @@ function dashboard(t: TestContext) {
   };
   return { receive: (message: Data) => receive(message), states, next };
 }
+
+function dashboard(t: TestContext) {
+  const panel = host.window.createWebviewPanel();
+  t.mock.method(host.window, 'createWebviewPanel', () => panel);
+  t.mock.method(host.workspace, 'getConfiguration', () => ({
+    get: (key: string, fallback?: unknown) => key === 'baseUrl' ? 'https://model.example.test' : key === 'noBearerAuth' ? true : fallback,
+    update: async () => {},
+  }));
+  return observeView(t, panel);
+}
+
+test('the sidebar and editor keep separate history searches and compose the same chosen workflow', async t => {
+  const { context, storage, state } = await profile(t);
+  const sidebarPanel = host.window.createWebviewPanel(), sidebar = observeView(t, sidebarPanel), editor = dashboard(t);
+  let visibility!: () => void, dispose!: () => void;
+  const view = { ...sidebarPanel, onDidChangeVisibility(listener: () => void) { visibility = listener; },
+    onDidDispose(listener: () => void) { dispose = listener; } };
+  let provider!: { resolveWebviewView(resolvedView: typeof view): void };
+  t.mock.method(host.window, 'registerWebviewViewProvider', (_id: string, registered: typeof provider) => {
+    provider = registered; return host.resource();
+  });
+  const names = ['Algebra', 'Geometry'];
+  state.set('runs', names.map(title => ({ id: randomUUID(), title, directory: storage, files: [],
+    started: 1, workflow: 'saved trajectory', status: 'read only' })));
+  activate(context);
+  provider.resolveWebviewView(view); visibility();
+  await sidebar.next(m => m.type === 'state' && m.history.total === 2, 0);
+  await command('openDashboard');
+  const editorSince = editor.states.length, sideSince = sidebar.states.length;
+  sidebar.receive({ type: 'historyQuery', query: 'algebra', project: '', status: 'all', sort: 'oldest', page: 0 });
+  const filtered = await sidebar.next(m => m.history?.matched === 1, sideSince);
+  assert.equal(filtered.history.items[0].title, 'Algebra');
+  const unfiltered = await editor.next(m => m.history?.total === 2, editorSince);
+  assert.equal(unfiltered.history.matched, 2);
+  sidebar.receive({ type: 'composeWorkflow', workflow: 'learn' });
+  for (const reader of [editor, sidebar]) {
+    await reader.next(m => m.type === 'composeWorkflow' && m.workflow === 'learn', 0);
+    assert.ok(reader.states.some(m => m.type === 'navigate' && m.tab === 'task'));
+  }
+  dispose();
+  const before = sidebar.states.length;
+  await command('browseRuns');
+  assert.equal(sidebar.states.length, before);
+});
 
 test('imports identify each trace by its selected file, retain metadata and reset the agent filter', async t => {
   const { context, storage, state } = await profile(t);

@@ -34,6 +34,12 @@ async function openProofReview(t: TestContext, withHelper = false) {
     status: 'completed', receipts: { [agent]: candidateReceipt('verified', sources) } }]);
   let lastReview: ReturnType<typeof publicReview> | undefined;
   const panel = host.window.createWebviewPanel();
+  let send!: (message: unknown) => void;
+  t.mock.method(panel.webview, 'onDidReceiveMessage', (listener: typeof send) => { send = listener; return host.resource(); });
+  let read!: (uri: ReturnType<typeof host.Uri.file>) => string;
+  t.mock.method(host.workspace, 'registerTextDocumentContentProvider', (...[_scheme, provider]: Parameters<typeof host.workspace.registerTextDocumentContentProvider>) => {
+    read = provider.provideTextDocumentContent; return host.resource();
+  });
   const publish = t.mock.method(panel.webview, 'postMessage', async (message: unknown) => {
     const event = message as { type: string; review?: typeof lastReview };
     if (event.type === 'state') lastReview = event.review;
@@ -55,7 +61,7 @@ async function openProofReview(t: TestContext, withHelper = false) {
     assert.ok(document, uri.fsPath);
     return document;
   };
-  t.mock.method(host.workspace, 'openTextDocument', async (uri: ReturnType<typeof host.Uri.file>) => find(uri));
+  t.mock.method(host.workspace, 'openTextDocument', async (uri: ReturnType<typeof host.Uri.file>) => uri.scheme === 'eureka-record' ? { uri } : find(uri));
   const apply = t.mock.method(host.workspace, 'applyEdit', async (edit: host.WorkspaceEdit) => {
     for (const change of edit.replacements) {
       const document = find(change.uri);
@@ -70,8 +76,33 @@ async function openProofReview(t: TestContext, withHelper = false) {
   activate(context);
   await command('reviewChanges');
   assert.equal(lastReview?.files[0].status, 'pending', JSON.stringify(host.window.showErrorMessage.mock.calls));
-  return { original, root, folder, document: documents[0], helper: documents[1], artifact, apply, publish, review: () => lastReview! };
+  return { original, root, folder, directory, document: documents[0], helper: documents[1], artifact, apply, publish, send, read, review: () => lastReview! };
 }
+
+test('review navigation opens the selected file and its read-only comparison, then reopens a discarded result', async t => {
+  const x = await openProofReview(t, true);
+  const comparison = t.mock.method(host.commands, 'executeCommand', async (_name: string, ..._args: unknown[]) => {});
+  const opened = t.mock.method(host.window, 'showTextDocument');
+  const reviewId = x.review().id;
+  x.send({ type: 'reviewFile', reviewId, file: 'Helper.lean' });
+  await t.waitFor(() => assert.equal(x.review().selectedFile, 'Helper.lean'));
+  x.send({ type: 'openReviewedFile', reviewId });
+  await t.waitFor(() => assert.equal(opened.mock.calls.at(-1)?.arguments[0].fsPath, x.helper.uri.fsPath));
+  await command('openFullComparison');
+  const [name, left, right, title] = comparison.mock.calls.at(-1)!.arguments as unknown as
+    [string, ReturnType<typeof host.Uri.file>, ReturnType<typeof host.Uri.file>, string];
+  assert.equal(name, 'vscode.diff'); assert.match(title, /Helper.lean/);
+  assert.equal(left.scheme, 'eureka-record'); assert.equal(right.scheme, 'eureka-record');
+  assert.equal(x.read(left), 'def n := 1\n'); assert.equal(x.read(right), 'def n := 2\n');
+  await command('discardReviewedChanges');
+  const saved = async () => JSON.parse(await fs.readFile(path.join(x.directory, 'run.json'), 'utf8'));
+  assert.equal((await saved()).dismissed, true);
+  assert.equal(await fs.readFile(x.original, 'utf8'), before);
+  await command('reviewChanges');
+  assert.equal((await saved()).dismissed, false);
+  await t.waitFor(() => assert.ok(x.review() && x.review().id !== reviewId));
+  assert.equal(x.review().files.length, 2); assert.equal(x.apply.mock.callCount(), 0);
+});
 
 test('overlapping Apply commands write once and overlapping Undo commands restore once', async t => {
   const { original, folder, apply, review } = await openProofReview(t);
