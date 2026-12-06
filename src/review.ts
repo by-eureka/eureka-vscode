@@ -5,7 +5,7 @@ export type ReviewStatus = 'pending' | 'accepted' | 'unsaved' | 'conflict' | 'un
 export interface DiffRow { kind: 'context' | 'add' | 'remove' | 'gap'; text: string; oldLine?: number; newLine?: number; omitted?: number }
 export interface ReviewFile extends CandidateSource {
   original: string; before: string; baseline: string; status: ReviewStatus; acceptedHere?: boolean; isNew?: boolean;
-  added: number; removed: number; rows: DiffRow[]; truncated: boolean;
+  added: number | null; removed: number | null; rows: DiffRow[]; truncated: boolean;
 }
 export interface ReviewSession {
   id: string; runId: string; agentId: string; agentLabel: string; verified: boolean;
@@ -28,7 +28,7 @@ export function reviewDiff(before: string, after: string): Pick<ReviewFile, 'add
     if (row.text.length > 2000) truncated = true;
     rows.push({ ...row, text: row.text.slice(0, 2000) });
   };
-  if (!changes) return { added: 0, removed: 0, rows: [{ kind: 'gap', text: 'This change is too large for the inline preview. Open the full read-only comparison.' }], truncated: true };
+  if (!changes) return { added: null, removed: null, rows: [{ kind: 'gap', text: 'This change is too large for the inline preview. Open the full read-only comparison.' }], truncated: true };
   for (let index = 0; index < changes.length; index++) {
     const change = changes[index];
     const lines = change.value.split('\n'); if (lines.at(-1) === '') lines.pop();

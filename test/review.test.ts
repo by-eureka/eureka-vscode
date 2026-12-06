@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
-import { reviewDiff, reviewStatus, unchangedSinceReview, ReviewFile } from '../src/review';
+import { publicReview, reviewDiff, reviewStatus, unchangedSinceReview, ReviewFile } from '../src/review';
 test('review previews count changes and collapse unchanged context', () => {
   const before = Array.from({ length: 80 }, (_, i) => `line ${i}`).join('\n') + '\n';
   const after = before.replace('line 40\n', 'proof accepted\nextra line\n');
@@ -18,4 +18,28 @@ test('reviews distinguish conflicts, unsaved old applies, accepted files and new
 test('unusually large diff previews remain bounded and never mutate the proposal', () => {
   const before = 'x'.repeat(20000), after = 'y'.repeat(20000), result = reviewDiff(before, after);
   assert.ok(result.truncated); assert.ok(result.rows.length <= 800); assert.ok(result.rows.every(r => r.text.length <= 2000)); assert.equal(after.length, 20000);
+});
+
+test('an uncomputed diff has unknown counts while a clipped diff keeps its exact totals', () => {
+  const after = '-- added line\n'.repeat(801);
+  const clipped = reviewDiff('', after);
+  assert.equal(clipped.truncated, true);
+  assert.deepEqual([clipped.added, clipped.removed], [801, 0]);
+  assert.equal(clipped.rows.length, 800);
+  assert.equal(clipped.rows.at(-1)?.newLine, 800);
+
+  const original = 'theorem demo : True := trivial\n';
+  const proposal = after.repeat(6);
+  const large = reviewDiff(original, proposal);
+  assert.equal(large.truncated, true);
+  assert.deepEqual([large.added, large.removed], [null, null]);
+  assert.equal(large.rows.length, 1);
+  assert.equal(large.rows[0].kind, 'gap');
+  const file: ReviewFile = { file: 'Demo.lean', text: proposal, before: original, baseline: original, original, status: 'pending', ...large };
+  const review = publicReview({ id: 'revision', runId: 'run', agentId: 'lead', agentLabel: 'Lead',
+    verified: true, files: [file], selectedFile: 'previous-selection.lean', busy: false });
+  assert.equal(review.selected?.file, 'Demo.lean');
+  assert.equal(review.files[0].added, null);
+  assert.equal(review.selected?.removed, null);
+  assert.equal(JSON.stringify(review).includes('-- added line'), false);
 });

@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Script } from 'node:vm';
 import { JSDOM } from 'jsdom';
+import { reviewDiff } from '../src/review';
 import { groupTurns, normalizeEvent } from '../src/trace';
 import { reviewState, workbenchState } from './fixtures';
 const dashboardPath = path.resolve(__dirname, '../../media/dashboard.js');
@@ -468,4 +469,21 @@ test('trace actions identify the run displayed in the editor and a new task clea
   post({ type: 'detail', runId: state.selected, requestId: detail.requestId, seq: detail.seq, title: 'Old response', text: 'late reply' });
   assert.equal(doc.getElementById('inspector-body')!.textContent, '');
   assert.ok(doc.querySelector('.turn-row'));
+});
+
+test('review displays exact clipped counts and offers the full comparison when counting exceeds the limit', t => {
+  const { dom, post, messages } = harness('changes');
+  t.after(() => dom.window.close());
+  const doc = dom.window.document, state = reviewState();
+  const file = state.review.selected;
+  for (const [rows, expected] of [[0, '+0 −0'], [801, '+801 −0'], [4100, 'Counts unavailable']] as const) {
+    Object.assign(file, reviewDiff('', '-- source line\n'.repeat(rows)));
+    post(state);
+    assert.equal(doc.querySelector('.file-stat')?.textContent, expected);
+    assert.equal(doc.getElementById('diff-stats')!.textContent, expected);
+    assert.equal(doc.getElementById('diff-note')!.hidden, rows === 0);
+  }
+  doc.getElementById('full-comparison')!.click();
+  assert.equal(messages.at(-1).type, 'openComparison');
+  assert.equal(messages.at(-1).reviewId, state.review.id);
 });

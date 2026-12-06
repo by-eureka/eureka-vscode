@@ -426,6 +426,9 @@
     }); target.append(svg);
   }
   function listRow(key) { return [...document.querySelectorAll('.turn-row')].find(n => n.dataset.key === key); }
+  function reviewCounts(file) {
+    return file.added == null ? 'Counts unavailable' : `+${file.added} −${file.removed}`;
+  }
   function renderReview() {
     if (ui.tab !== 'changes') return;
     const review = state?.review; $('review-empty').hidden = !!review; $('review-content').hidden = !review;
@@ -440,10 +443,10 @@
     const fileList = $('review-files'); fileList.replaceChildren();
     for (const f of review.files) {
       const b = button('', () => reviewAction('reviewFile', { file: f.file }), `review-file ${review.selectedFile === f.file ? 'active' : ''}`);
-      b.append(el('span', ['accepted', 'unchanged'].includes(f.status) ? '✓' : f.status === 'conflict' ? '!' : '◇', `file-state ${f.status}`), el('span', f.file, 'file-name'), el('span', `+${f.added} −${f.removed}`, 'file-stat')); b.title = `${f.file} · ${f.status}`; fileList.append(b);
+      b.append(el('span', ['accepted', 'unchanged'].includes(f.status) ? '✓' : f.status === 'conflict' ? '!' : '◇', `file-state ${f.status}`), el('span', f.file, 'file-name'), el('span', reviewCounts(f), 'file-stat')); b.title = `${f.file} · ${f.status}`; fileList.append(b);
     }
     const f = review.selected; if (!f) return;
-    text('diff-filename', f.file); text('diff-stats', `+${f.added} −${f.removed}`);
+    text('diff-filename', f.file); text('diff-stats', reviewCounts(f));
     const rows = $('diff-lines'); rows.replaceChildren();
     for (const line of f.rows || []) {
       const row = el('tr', null, `diff-${line.kind}`); row.append(el('td', line.oldLine ?? '', 'line-number'), el('td', line.newLine ?? '', 'line-number'), el('td', line.kind === 'add' ? '+' : line.kind === 'remove' ? '−' : '', 'line-sign'), el('td', line.text, 'line-text')); rows.append(row);

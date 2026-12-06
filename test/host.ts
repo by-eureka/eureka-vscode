@@ -39,7 +39,7 @@ async function reviewLifecycle(extensionUri: vscode.Uri, root: string) {
   const { activate, deactivate } = require(path.join(extensionUri.fsPath, 'dist/src/extension.js')) as typeof import('../src/extension');
   assert.equal(vscode.workspace.workspaceFolders?.[0].uri.fsPath, root, 'Only the isolated test workspace may be mutated');
   const before = 'theorem demo : True := by\n  sorry\n';
-  const after = 'theorem demo : True := by\n  trivial\n';
+  const after = '-- proposed source\n'.repeat(4100) + 'theorem demo : True := by\n  trivial\n';
   const original = path.join(root, 'Demo.lean'), directory = path.join(root, '.test-run');
   await fs.mkdir(path.join(directory, 'template'), { recursive: true });
   await fs.writeFile(original, before); await fs.writeFile(path.join(directory, 'template/Demo.lean'), before);
@@ -97,6 +97,8 @@ async function reviewLifecycle(extensionUri: vscode.Uri, root: string) {
     await vscode.commands.executeCommand('eureka.openFullComparison');
     const snapshots = vscode.workspace.textDocuments.filter(d => d.uri.scheme === 'eureka-record');
     assert.equal(snapshots.length, 2); assert.ok(snapshots.every(d => d.languageId === 'plaintext' && d.fileName.endsWith('.txt')), 'Both native diff sides are plaintext');
+    assert.ok(snapshots.some(d => d.getText() === before), 'Full comparison includes the original file');
+    assert.ok(snapshots.some(d => d.getText() === after), 'Full comparison includes every line beyond the inline diff limit');
     await Promise.all([vscode.commands.executeCommand('eureka.applyReviewedChanges'),
                        vscode.commands.executeCommand('eureka.applyReviewedChanges')]);
     doc = await vscode.workspace.openTextDocument(original);
