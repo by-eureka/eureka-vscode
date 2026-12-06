@@ -9,7 +9,7 @@ import { launchController, rejectedBeforeRun, stopController } from './controlle
 import { CandidateReceipt, CandidateSource, candidateReceipt, checkCandidateReceipt, reviewDocumentName, sourceHash } from './candidate';
 import { containedFile, inside, readArtifact, sourceTarget } from './paths';
 import { exists, leanFiles, projectSpec, ProjectSpec, snapshotProject } from './project';
-import { Data, groupTurns, reasoningText, streamPreview, TRACE_LIMITS, TraceReader } from './trace';
+import { type Agent, Data, groupTurns, reasoningText, streamPreview, TRACE_LIMITS, TraceReader } from './trace';
 import { workflows, Workflow, isWorkflow } from './workflows';
 import { publicReview, ReviewSession, reviewDiff, reviewStatus, unchangedSinceReview } from './review';
 import { leanLemmaRanges } from './leanLenses';
@@ -24,6 +24,9 @@ interface Run extends HistoryRun {
   id: string; directory: string; root?: string; files: string[]; workflow: string; model?: string;
   prompt?: string; parentRun?: string; accepted?: Record<string, string>; dismissed?: boolean; newFiles?: string[]; noteSources?: { name: string; hash: string; output: string }[];
   started: number; status: string; exitCode?: number | null; traceFile?: string; controllerPid?: number; receipts?: Record<string, CandidateReceipt>;
+}
+function hasReviewCandidate(agent: Agent): boolean {
+  return !!agent.candidate && !agent.parent && agent.role.toLowerCase() !== 'subagent';
 }
 const runCommand = promisify(execFile);
 type Scope = 'file' | 'selection' | 'files' | 'project';
@@ -825,7 +828,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
   }
   private async bestCandidate(run: Run, agentId?: string) {
     const reader = this.reader(run); await reader.read();
-    const agents = [...reader.agents.values()].filter(a => a.candidate && !a.parent && a.role.toLowerCase() !== 'subagent');
+    const agents = [...reader.agents.values()].filter(hasReviewCandidate);
     return (agentId && agents.find(a => a.id === agentId)) || agents.find(a => a.status === 'verified') || agents.find(a => a.id === 'attempt-000001') || agents[0];
   }
   private async openReview(agentId?: string) {
@@ -1079,7 +1082,9 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
       if (!run) { await sendState({ ...base, review: null }, false); return; }
       const reader = this.reader(run); await reader.read(); await this.captureReceipts(run);
       const turns = groupTurns(reader.visibleEvents).filter(tr => this.agentFilter === 'all' || tr.attempt === this.agentFilter);
-      const agents = await Promise.all([...reader.agents.values()].map(async ({ artifacts: _artifacts, request, response: _response, candidate: _candidate, ...a }) => {
+      const traceAgents = [...reader.agents.values()];
+      const reviewable = !!run.root && run.files.length > 0 && !this.processes.has(run.id) && traceAgents.some(hasReviewCandidate);
+      const agents = await Promise.all(traceAgents.map(async ({ artifacts: _artifacts, request, response: _response, candidate: _candidate, ...a }) => {
         let stream;
         if (a.phase === 'waiting for model' && typeof request === 'string') {
           try { stream = await streamPreview(await containedFile(run.directory, request.replace(/request-(\d+)\.json$/, 'stream-$1.jsonl'))); }
@@ -1090,7 +1095,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
       const review = this.reviewSession?.runId === run.id ? publicReview(this.reviewSession) : null;
       const reviewReady = !!review && !review.busy && review.files.some(f => f.status === 'pending' || f.status === 'unsaved');
       const state = { ...base,
-        run: { title: runTitle(run), workflow: run.workflow, prompt: run.prompt, model: run.model, status: run.status, files: run.files, exitCode: run.exitCode, owned: this.processes.has(run.id), reviewable: !!run.root, imported: !run.root, parentRun: run.parentRun, noteSources: run.noteSources, dismissed: run.dismissed },
+        run: { title: runTitle(run), workflow: run.workflow, prompt: run.prompt, model: run.model, status: run.status, files: run.files, exitCode: run.exitCode, owned: this.processes.has(run.id), reviewable, imported: !run.root, parentRun: run.parentRun, noteSources: run.noteSources, dismissed: run.dismissed },
         review, agents, usage: reader.usage,
         malformed: reader.malformed, error: reader.error, droppedEvents: reader.droppedEvents, agentLimitReached: reader.agentLimitReached, historical: reader.historyActive, hasEarlier: reader.hasEarlier,
         turns: turns.slice(-this.pageSize), totalTurns: turns.length, filter: this.agentFilter, tools: reader.totalTools, events: reader.seq,

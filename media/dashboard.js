@@ -138,6 +138,8 @@
   discardChanges.id = 'discard-changes'; refreshReview.after(discardChanges);
   function updateComposer() {
     const context = state?.context || {}, owned = !!state?.run?.owned;
+    const canContinue = state?.run?.reviewable && !state.run.noteSources && !owned;
+    if (!canContinue) ui.continueFrom = false;
     $('continue-candidate').checked = ui.continueFrom;
     $('scope').disabled = ui.continueFrom;
     text('file-context', ui.continueFrom ? (state?.run?.files || []).join(', ') : context.file ? `${context.file}${$('scope').value === 'selection' && context.selection ? `:${context.selection}` : ''}` : 'No Lean file selected');
@@ -147,7 +149,7 @@
     $('send-task').replaceChildren(icon(owned ? 'stop' : 'arrow'));
     $('send-task').setAttribute('aria-label', owned ? 'Stop and save progress' : 'Send task');
     $('send-task').disabled = ui.pending || (!owned && context.runtimeReady && context.connected && (!$('prompt').value.trim() || (!ui.continueFrom && ['file', 'selection'].includes($('scope').value) && !context.file)));
-    $('followup-row').hidden = !state?.run || !!state.run.noteSources || owned || !(state.agents || []).some(a => a.hasCandidate);
+    $('followup-row').hidden = !canContinue;
     $('composer').classList.toggle('pending', ui.pending);
   }
   $('home-choose-file').onclick = () => send('command', { command: 'openProofFile' });
@@ -297,7 +299,7 @@
   }
   function renderTask() {
     if (ui.tab !== 'task') return;
-    const sig = JSON.stringify([state.selected, state.run?.status, state.run?.dismissed, state.events, state.agents?.map(a => [a.phase, a.note, a.stream]), state.context?.connected, state.context?.runtimeReady, state.review?.files]);
+    const sig = JSON.stringify([state.selected, state.run?.status, state.run?.dismissed, state.run?.reviewable, state.events, state.agents?.map(a => [a.phase, a.note, a.stream]), state.context?.connected, state.context?.runtimeReady, state.review?.files]);
     if (sig === taskSignature) return; taskSignature = sig;
     const scroll = $('task-scroll'), old = scroll.scrollTop, nearBottom = scroll.scrollHeight - old - scroll.clientHeight < 80, content = $('conversation'); content.replaceChildren();
     if (!state.run) {
@@ -315,7 +317,7 @@
     user.append(el('span', 'You', 'message-author'), el('div', prompt, 'user-text')); content.append(user);
     const assistant = el('div', null, 'assistant-message'); assistant.append(el('div', 'ε  Eureka', 'message-author'));
     if (state.run.noteSources) assistant.append(el('p', `${state.run.noteSources.length} source notes · ${state.run.files.length} proposed modules. Inspect the coverage report for skipped claims and unresolved proofs.`, 'muted'));
-    const agents = state.agents || [], verified = agents.some(a => a.status === 'verified'), hasCandidate = agents.some(a => a.hasCandidate);
+    const agents = state.agents || [], verified = agents.some(a => a.status === 'verified');
     const lead = agents.find(a => !a.parent && a.role?.toLowerCase() !== 'subagent') || agents[0];
     if (state.run.owned) {
       assistant.append(el('div', lead?.phase || 'Preparing the Lean workspace…', 'live-phase'));
@@ -329,9 +331,16 @@
       assistant.append(el('h2', title, verified && !state.run.imported ? 'success-heading' : 'result-heading'));
       if (lead?.note) assistant.append(disclosure('Read the result', lead.note, 'result-note', 'report-note'));
       const accepted = state.review?.files?.filter(f => f.status === 'accepted').length || 0;
-      if (state.run.reviewable && hasCandidate) {
-        const result = el('div', null, 'result-card'); result.append(el('strong', state.run.dismissed ? 'Candidate discarded. Your files were kept.' : `${(state.run.files || []).length} file${state.run.files?.length === 1 ? '' : 's'} ${accepted ? 'accepted' : 'ready to review'}`), el('span', (state.run.files || []).join(', '), 'muted'));
-        result.append(button(state.run.dismissed ? 'Review again' : accepted ? 'View accepted changes' : 'Review changes', () => { chooseTab('changes'); sendRun('review'); }, state.run.dismissed ? 'button secondary' : 'button primary')); assistant.append(result);
+      if (state.run.reviewable) {
+        const files = state.run.files, total = files.length, partial = accepted > 0 && accepted < total;
+        let heading = `${total} file${total === 1 ? '' : 's'} ${accepted ? 'accepted' : 'ready to review'}`;
+        let action = accepted ? 'View accepted changes' : 'Review changes';
+        if (partial) { heading = `${accepted} of ${total} files accepted`; action = 'Continue review'; }
+        if (state.run.dismissed) { heading = 'Candidate discarded. Your files were kept.'; action = 'Review again'; }
+        const result = el('div', null, 'result-card');
+        result.append(el('strong', heading), el('span', files.join(', '), 'muted'));
+        result.append(button(action, () => { chooseTab('changes'); sendRun('review'); }, state.run.dismissed ? 'button secondary' : 'button primary'));
+        assistant.append(result);
       }
       if (state.run.status === 'failed') assistant.append(button('Open run log', () => sendRun('log'), 'button secondary'));
     }

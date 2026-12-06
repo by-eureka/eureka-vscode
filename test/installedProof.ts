@@ -56,7 +56,7 @@ async function launchInNewRun(launch: () => Thenable<unknown>) {
   throw new Error('Controller did not create a new run');
 }
 
-async function proveAndReview(root: string, edits: ProofEdit[], launch: () => Thenable<unknown>) {
+async function proveAndReview(root: string, edits: ProofEdit[], launch: () => Thenable<unknown>, checkPartial = false) {
   const run = await launchInNewRun(launch);
   let hashes: Record<string, string> | undefined;
   for (let i = 0; i < 480; i++) {
@@ -92,6 +92,24 @@ async function proveAndReview(root: string, edits: ProofEdit[], launch: () => Th
     restore.delete(doc.uri, new vscode.Range(doc.positionAt(helper.before.length), doc.positionAt(doc.getText().length)));
     assert.ok(await vscode.workspace.applyEdit(restore));
     assert.ok(await doc.save());
+  }
+  if (checkPartial) {
+    await withDashboard(async frame => {
+      await frame.getByRole('tab', { name: /Changes/ }).click();
+      await frame.locator('.review-file').filter({ hasText: edits[0].file }).click();
+      await frame.locator('#diff-filename').filter({ hasText: edits[0].file }).waitFor();
+      await frame.getByRole('button', { name: 'Accept file & save', exact: true }).click();
+      await frame.locator('#review-description').filter({ hasText: '2 files · 1 accepted' }).waitFor();
+      await frame.getByRole('tab', { name: 'Task', exact: true }).click();
+      await frame.getByText('1 of 2 files accepted', { exact: true }).waitFor();
+      assert.equal(await fs.readFile(path.join(root, edits[0].file), 'utf8'), edits[0].after);
+      assert.equal(await fs.readFile(path.join(root, edits[1].file), 'utf8'), edits[1].before);
+      await frame.getByRole('button', { name: 'Continue review' }).click();
+      await frame.locator('.review-file').filter({ hasText: edits[1].file }).click();
+      await frame.locator('#diff-filename').filter({ hasText: edits[1].file }).waitFor();
+      await frame.getByRole('button', { name: 'Accept file & save', exact: true }).waitFor();
+    });
+    console.log('PASS The installed review counted one saved module and preserved the other for review');
   }
   await vscode.commands.executeCommand('eureka.applyReviewedChanges');
   await checkWorkspace('after');
@@ -244,7 +262,7 @@ export async function installedProof(workspace: string, image: string) {
       const files = edits.map(edit => vscode.Uri.file(path.join(project.root, edit.file)));
       await vscode.window.showTextDocument(vscode.Uri.file(original));
       const parent = await proveAndReview(project.root, edits, () => chooseWorkflowFor(() =>
-        vscode.commands.executeCommand('eureka.runFolder', vscode.Uri.file(path.join(project.root, 'Proofs')))));
+        vscode.commands.executeCommand('eureka.runFolder', vscode.Uri.file(path.join(project.root, 'Proofs')))), true);
       assert.ok(requests > priorRequests, 'Two-module proof reached the model fixture');
 
       modelStep = 'submitSeed';

@@ -67,6 +67,32 @@ test('the sidebar and editor keep separate history searches and compose the same
   assert.equal(sidebar.states.length, before);
 });
 
+test('a workspace run exposes a review only after a lead attempt saves a candidate', async t => {
+  const { context, storage, state } = await profile(t);
+  const id = randomUUID(), directory = path.join(storage, 'runs', id), root = path.join(storage, 'project');
+  await fs.mkdir(directory, { recursive: true }); await fs.mkdir(root);
+  const trace = path.join(directory, 'trace.jsonl'), artifact = path.join(directory, 'candidate.lean');
+  await fs.writeFile(artifact, 'theorem saved : True := trivial\n');
+  await fs.writeFile(trace, lines([
+    { event: 'attempt_start', role: 'Lead' },
+    { event: 'child_spawn', child: 'child' },
+    { event: 'attempt_end', attempt: 'child', status: 'finished', candidate: artifact },
+    { event: 'attempt_start', attempt: 'unlinked', role: 'Subagent' },
+    { event: 'attempt_end', attempt: 'unlinked', status: 'finished', candidate: artifact },
+  ]));
+  state.set('runs', [{ id, directory, root, files: ['Main.lean'], workflow: 'autoprove', started: 1, status: 'unfinished' }]);
+  const view = dashboard(t);
+  activate(context); await command('openDashboard');
+  view.receive({ type: 'select', id });
+  const first = await view.next(m => m.selected === id && m.events === 5, 0);
+  assert.equal(first.run.reviewable, false);
+  await fs.appendFile(trace, lines([{ event: 'attempt_end', status: 'reported', candidate: artifact }]));
+  const since = view.states.length;
+  view.receive({ type: 'ready' });
+  const reported = await view.next(m => m.events === 6, since);
+  assert.equal(reported.run.reviewable, true);
+});
+
 test('imports identify each trace by its selected file, retain metadata and reset the agent filter', async t => {
   const { context, storage, state } = await profile(t);
   const reader = dashboard(t);

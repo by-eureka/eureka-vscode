@@ -51,6 +51,8 @@ jobs:
           --include=src/notes.ts --include=dist/src/notes.js
       - name: Require full line coverage for the trace reader and dashboard
         run: npx --no-install c8 check-coverage --lines 100 --per-file --include=media/dashboard.js --include=src/trace.ts --include=dist/src/trace.js
+      - name: Check dashboard branch coverage
+        run: npx --no-install c8 check-coverage --per-file --branches 80 --include=media/dashboard.js
       - name: Require full line and function coverage for Docker setup
         run: npx --no-install c8 check-coverage --per-file --lines 100 --functions 100 --include=src/docker.ts --include=dist/src/docker.js
       - name: Check Lake project discovery coverage
