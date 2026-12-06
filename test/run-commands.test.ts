@@ -49,6 +49,17 @@ async function setup(t: TestContext, seedHistory?: (root: string, storage: strin
   return { root, file, storage, state, context, launch, pipe, child, workflow, input, settings, records, waitForStatus, preflight };
 }
 
+test('running a Lean file in a workspace without a toolchain leaves the workspace untouched', async t => {
+  const x = await setup(t);
+  await fs.unlink(path.join(x.root, 'lean-toolchain'));
+  const before = await fs.readFile(x.file.fsPath);
+  await command('runFiles', x.file);
+  assert.match(errorMessage(), /No lean-toolchain found/);
+  assert.equal(x.launch.mock.callCount(), 0);
+  assert.deepEqual(x.records(), []);
+  assert.deepEqual(await fs.readFile(x.file.fsPath), before);
+});
+
 for (const [exit, status] of [[0, 'completed'], [2, 'unfinished'], [1, 'failed']] as const) {
   test('a controller exiting with ' + exit + ' reopens as ' + status, async t => {
     const x = await setup(t);

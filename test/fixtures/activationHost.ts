@@ -37,9 +37,18 @@ export class Diagnostic {
   source?: string;
   constructor(readonly range: Range, readonly message: string, readonly severity: number) {}
 }
+export class Position {
+  constructor(readonly line: number, readonly character: number) {}
+}
 export class WorkspaceEdit {
+  creations: { uri: ReturnType<typeof file>; options: { overwrite: boolean } }[] = [];
+  insertions: { uri: ReturnType<typeof file>; position: Position; text: string }[] = [];
+  deletions: ReturnType<typeof file>[] = [];
+  createFile(uri: ReturnType<typeof file>, options: { overwrite: boolean }) { this.creations.push({ uri, options }); }
+  insert(uri: ReturnType<typeof file>, position: Position, text: string) { this.insertions.push({ uri, position, text }); }
+  deleteFile(uri: ReturnType<typeof file>) { this.deletions.push(uri); }
   replacements: { uri: ReturnType<typeof file>; range: Range; text: string }[] = [];
-  get size() { return this.replacements.length; }
+  get size() { return this.creations.length + this.insertions.length + this.replacements.length + this.deletions.length; }
   replace(uri: ReturnType<typeof file>, range: Range, text: string) { this.replacements.push({ uri, range, text }); }
 }
 

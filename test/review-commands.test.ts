@@ -11,18 +11,21 @@ import { activate, profile } from './fixtures/testExtension';
 const before = 'theorem demo : True := by sorry\n', candidate = 'theorem demo : True := trivial\n';
 const command = (name: string) => host.handlers.get('eureka.' + name)!();
 
-async function openProofReview(t: TestContext, withHelper = false) {
+async function openProofReview(t: TestContext, files: 'proof' | 'with helper' | 'new proof' = 'proof') {
   const { context, storage, state } = await profile(t);
   const root = path.join(storage, 'workspace'), id = randomUUID(), directory = path.join(storage, 'runs', id);
-  const sources = [{ file: 'Proof.lean', before, text: candidate }];
+  const isNew = files === 'new proof', withHelper = files === 'with helper';
+  const sources = [{ file: 'Proof.lean', before: isNew ? '' : before, text: candidate }];
   if (withHelper) sources.push({ file: 'Helper.lean', before: 'def n := 1\n', text: 'def n := 2\n' });
   const original = path.join(root, 'Proof.lean'), artifact = path.join(directory, withHelper ? 'candidate' : 'candidate.lean');
   await fs.mkdir(root);
   await fs.mkdir(path.join(directory, 'template'), { recursive: true });
   if (withHelper) await fs.mkdir(artifact);
   for (const source of sources) {
-    await fs.writeFile(path.join(root, source.file), source.before);
-    await fs.writeFile(path.join(directory, 'template', source.file), source.before);
+    if (!isNew) {
+      await fs.writeFile(path.join(root, source.file), source.before);
+      await fs.writeFile(path.join(directory, 'template', source.file), source.before);
+    }
     await fs.writeFile(withHelper ? path.join(artifact, source.file) : artifact, source.text);
   }
   const agent = 'attempt-000001';
@@ -30,7 +33,7 @@ async function openProofReview(t: TestContext, withHelper = false) {
     { event: 'attempt_start', attempt: agent, role: 'Lead', label: 'Test proof' },
     { event: 'attempt_end', attempt: agent, status: 'verified', candidate: artifact },
   ].map(event => JSON.stringify({ ...event, ts_ms: 1 })).join('\n') + '\n');
-  state.set('runs', [{ id, directory, root, files: sources.map(s => s.file), workflow: 'autoprove', started: 1,
+  state.set('runs', [{ id, directory, root, files: sources.map(s => s.file), workflow: isNew ? 'autoformalize' : 'autoprove', newFiles: isNew ? ['Proof.lean'] : [], started: 1,
     status: 'completed', receipts: { [agent]: candidateReceipt('verified', sources) } }]);
   let lastReview: ReturnType<typeof publicReview> | undefined;
   const panel = host.window.createWebviewPanel();
@@ -63,6 +66,19 @@ async function openProofReview(t: TestContext, withHelper = false) {
   };
   t.mock.method(host.workspace, 'openTextDocument', async (uri: ReturnType<typeof host.Uri.file>) => uri.scheme === 'eureka-record' ? { uri } : find(uri));
   const apply = t.mock.method(host.workspace, 'applyEdit', async (edit: host.WorkspaceEdit) => {
+    for (const { uri, options } of edit.creations) {
+      assert.equal(options.overwrite, false);
+      await fs.writeFile(uri.fsPath, '', { flag: 'wx' });
+      host.workspace.textDocuments.push(find(uri));
+    }
+    for (const { uri, position, text } of edit.insertions) {
+      assert.deepEqual(position, new host.Position(0, 0));
+      const doc = find(uri);
+      assert.equal(doc.text, '');
+      doc.text = text;
+      doc.isDirty = true;
+    }
+    for (const file of edit.deletions) await fs.unlink(file.fsPath);
     for (const change of edit.replacements) {
       const document = find(change.uri);
       document.text = document.text.slice(0, change.range.start) + change.text + document.text.slice(change.range.end);
@@ -70,7 +86,7 @@ async function openProofReview(t: TestContext, withHelper = false) {
     }
     return true;
   });
-  host.workspace.textDocuments.push(...documents);
+  if (!isNew) host.workspace.textDocuments.push(...documents);
   host.workspace.isTrusted = true;
   t.after(() => { host.workspace.textDocuments.length = 0; host.workspace.isTrusted = false; });
   activate(context);
@@ -80,7 +96,7 @@ async function openProofReview(t: TestContext, withHelper = false) {
 }
 
 test('review navigation opens the selected file and its read-only comparison, then reopens a discarded result', async t => {
-  const x = await openProofReview(t, true);
+  const x = await openProofReview(t, 'with helper');
   const comparison = t.mock.method(host.commands, 'executeCommand', async (_name: string, ..._args: unknown[]) => {});
   const opened = t.mock.method(host.window, 'showTextDocument');
   const reviewId = x.review().id;
@@ -173,7 +189,7 @@ test('starting another task while Apply is checking the workspace preserves the 
 });
 
 test('a failed save during batch Apply leaves only that file to retry', async t => {
-  const { original, document, helper, apply, review } = await openProofReview(t, true);
+  const { original, document, helper, apply, review } = await openProofReview(t, 'with helper');
   const save = t.mock.method(document, 'save');
   save.mock.mockImplementationOnce(async () => { throw new Error('Disk busy'); });
   await command('applyReviewedChanges');
@@ -185,6 +201,42 @@ test('a failed save during batch Apply leaves only that file to retry', async t 
   assert.equal(apply.mock.callCount(), 1, 'Retry saves the existing editor contents');
   assert.equal(await fs.readFile(original, 'utf8'), candidate);
   assert.deepEqual(review().files.map(f => f.acceptedHere), [true, true]);
+});
+
+test('a new proof file can retry its first save and undo only the accepted file', async t => {
+  const { original, document, apply, review } = await openProofReview(t, 'new proof');
+  t.mock.method(document, 'save').mock.mockImplementationOnce(async () => false);
+  await assert.rejects(fs.access(original), { code: 'ENOENT' });
+  await command('applyReviewedChanges');
+  assert.equal(review().files[0].status, 'unsaved');
+  assert.equal(document.getText(), candidate);
+  assert.equal(await fs.readFile(original, 'utf8'), '');
+  await command('applyReviewedChanges');
+  assert.equal(apply.mock.callCount(), 1);
+  assert.equal(review().files[0].acceptedHere, true);
+  assert.equal(await fs.readFile(original, 'utf8'), candidate);
+  await command('undoReviewedChanges');
+  assert.equal(review().files[0].status, 'pending');
+  await assert.rejects(fs.access(original), { code: 'ENOENT' });
+});
+
+test('a formatter that changes a proof during save disables automatic Undo', async t => {
+  const { original, document, apply, review } = await openProofReview(t);
+  const formatted = candidate + '-- added by the save participant\n';
+  t.mock.method(document, 'save', async () => {
+    document.text = formatted;
+    await fs.writeFile(original, formatted);
+    document.isDirty = false;
+    return true;
+  });
+  await command('applyReviewedChanges');
+  assert.equal(review().files[0].status, 'accepted');
+  assert.equal(review().files[0].acceptedHere, false);
+  assert.match(review().error ?? '', /changed during saving/);
+  await command('undoReviewedChanges');
+  assert.equal(apply.mock.callCount(), 1);
+  assert.equal(document.getText(), formatted);
+  assert.equal(await fs.readFile(original, 'utf8'), formatted);
 });
 
 test('retrying an unsaved Apply preserves a manual revert in the editor', async t => {
@@ -223,7 +275,7 @@ test('Apply can retry after the original workspace reopens', async t => {
 });
 
 test('batch Undo restores the second file when the first needs a manual save', async t => {
-  const { original, document, helper, review } = await openProofReview(t, true);
+  const { original, document, helper, review } = await openProofReview(t, 'with helper');
   await command('applyReviewedChanges');
   const save = t.mock.method(document, 'save');
   save.mock.mockImplementationOnce(async () => false);

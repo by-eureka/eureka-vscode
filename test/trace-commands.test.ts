@@ -33,6 +33,54 @@ function dashboard(t: TestContext) {
   return observeView(t, panel);
 }
 
+test('dashboard shortcuts open Eureka settings and route supported commands', async t => {
+  const { context } = await profile(t);
+  const view = dashboard(t);
+  const dispatch = t.mock.method(host.commands, 'executeCommand', async (_name: string, ..._args: unknown[]) => {});
+  activate(context);
+  await command('openDashboard');
+  dispatch.mock.resetCalls();
+  view.receive({ type: 'command', command: 'arbitraryCommand' });
+  view.receive({ type: 'command', command: 'settings' });
+  view.receive({ type: 'command', command: 'checkSetup' });
+  await t.waitFor(() => assert.deepEqual(dispatch.mock.calls.map(call => call.arguments), [
+    ['workbench.action.openSettings', 'eureka'], ['eureka.checkSetup'],
+  ]));
+});
+
+test('dashboard deletion confirms the selected runs and rejects invalid or stale selections', async t => {
+  const { context, storage, state } = await profile(t);
+  const view = dashboard(t);
+  const ids = [randomUUID(), randomUUID()];
+  const runs = ids.map((id, index) => ({
+    id, root: storage, directory: path.join(storage, 'runs', id), files: [], started: index + 1,
+    workflow: 'autoprove', title: ['Keep', 'Delete me'][index], status: 'completed',
+  }));
+  for (const run of runs) await fs.mkdir(run.directory, { recursive: true });
+  state.set('runs', runs);
+  host.workspace.isTrusted = true;
+  t.after(() => { host.workspace.isTrusted = false; });
+  const confirm = t.mock.method(host.window, 'showWarningMessage', async (...[text, options, action]: Parameters<typeof host.window.showWarningMessage>) => {
+    assert.match(text, /Delete 1 run/);
+    assert.ok(options.modal && options.detail.includes('Delete me') && !options.detail.includes('Keep'));
+    return action;
+  });
+  activate(context);
+  await command('openDashboard');
+  for (const [selection, message] of [[[false], /Invalid run selection/], [[randomUUID()], /no longer in history/]] as const) {
+    const since = view.states.length;
+    view.receive({ type: 'deleteRuns', ids: selection });
+    await view.next(m => m.type === 'error' && message.test(m.message), since);
+  }
+  assert.equal(confirm.mock.callCount(), 0);
+  view.receive({ type: 'deleteRuns', ids: [ids[1], ids[1]] });
+  await view.next(m => m.type === 'state' && m.history.total === 1, 0);
+  assert.deepEqual((state.get('runs') as { id: string }[]).map(run => run.id), [ids[0]]);
+  assert.equal(confirm.mock.callCount(), 1);
+  await fs.access(runs[0].directory);
+  await assert.rejects(fs.access(runs[1].directory), { code: 'ENOENT' });
+});
+
 test('the sidebar and editor keep separate history searches and compose the same chosen workflow', async t => {
   const { context, storage, state } = await profile(t);
   const sidebarPanel = host.window.createWebviewPanel(), sidebar = observeView(t, sidebarPanel), editor = dashboard(t);
