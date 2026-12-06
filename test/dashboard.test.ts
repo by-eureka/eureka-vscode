@@ -39,6 +39,7 @@ test('a running task shows recent activity, streams progress and keeps the draft
   assert.equal(send.getAttribute('aria-label'), 'Stop and save progress');
   send.click();
   assert.equal(messages.at(-1).type, 'stop');
+  assert.equal(messages.at(-1).runId, state.selected);
   assert.ok(!messages.some(message => message.type === 'startTask'));
   state.run.status = 'stopping';
   post(state);
@@ -293,4 +294,33 @@ test('the trace distinguishes a raw Lean reply from a failed command', () => {
   assert.match(row.textContent!, /1\/2 succeeded · 1 without a verdict/);
   assert.equal(row.querySelector('.activity-dot')?.textContent, '·');
   assert.equal(row.querySelector('.warning, .success'), null);
+});
+
+test('trace actions identify the run displayed in the editor and a new task clears its records', t => {
+  const { dom, messages, post } = harness('trace');
+  t.after(() => dom.window.close());
+  const doc = dom.window.document;
+  const state = workbenchState(1);
+  state.turns[0].calls[0].end.data.summary.diagnostics = [{ line: 2, severity: 'error', message: 'Unsolved goal' }];
+  post(state);
+  doc.querySelector<HTMLButtonElement>('.turn-summary')!.click();
+  doc.querySelector<HTMLButtonElement>('.tool-row')!.click();
+  const detail = messages.at(-1);
+  const buttons = Array.from(doc.querySelectorAll<HTMLButtonElement>('#inspector-actions button'));
+  for (const button of buttons) button.click();
+  assert.deepEqual(messages.slice(-4).map(m => [m.type, m.runId]), ['detail', 'record', 'source', 'problems'].map(type => [type, state.selected]));
+  assert.equal(messages.at(-2).file, 'Demo.lean');
+  assert.equal(messages.at(-2).line, 2);
+  post({ type: 'detail', runId: state.selected, requestId: detail.requestId, seq: detail.seq, title: 'Lean diagnostic', text: 'original run' });
+  post({ type: 'state', selected: null, context: state.context, workflows: state.workflows });
+  assert.equal(doc.querySelectorAll('.turn-row, #activity-map rect, #inspector-actions button').length, 0);
+  assert.equal(doc.getElementById('trace-empty')!.hidden, false);
+  assert.equal(doc.getElementById('inspector')!.hidden, true);
+  const sent = messages.length;
+  for (const id of ['raw-trace', 'show-problems', 'run-log']) doc.getElementById(id)!.click();
+  assert.equal(messages.length, sent);
+  post(state);
+  post({ type: 'detail', runId: state.selected, requestId: detail.requestId, seq: detail.seq, title: 'Old response', text: 'late reply' });
+  assert.equal(doc.getElementById('inspector-body')!.textContent, '');
+  assert.ok(doc.querySelector('.turn-row'));
 });

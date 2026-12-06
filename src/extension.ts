@@ -704,6 +704,8 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
   }
   private async message(m: Data, origin?: vscode.Webview) {
     if (!m || typeof m !== 'object') return;
+    // A retained sidebar or editor can send an action before it receives the new selection.
+    if (m.runId !== undefined && m.runId !== this.selected) return;
     if (m.type === 'ready') return this.refresh();
     if (m.type === 'openProofFile') {
       if (typeof m.root !== 'string' || typeof m.file !== 'string') throw new Error('Choose a configured proof file.');
@@ -731,7 +733,10 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     if (m.type === 'earlier') { this.pageSize = Math.min(TRACE_LIMITS.maxEvents, this.pageSize + 100); return this.refresh(); }
     if (m.type === 'previous') { const run = this.getRun(); if (run) { await this.reader(run).previousPage(); this.pageSize = 100; } return this.refresh(); }
     if (m.type === 'live') { const run = this.getRun(); if (run) this.reader(run).clearHistory(); this.pageSize = 100; return this.refresh(); }
-    if (m.type === 'stop') return this.stop(this.selected);
+    if (m.type === 'stop') {
+      if (typeof m.runId === 'string') await this.stop(m.runId);
+      return;
+    }
     if (m.type === 'review') return this.openReview(typeof m.agentId === 'string' ? m.agentId : undefined);
     if (m.type === 'refreshReview') { const agent = this.reviewSession?.agentId; this.reviewSession = undefined; return this.openReview(agent); }
     if (m.type === 'accept') return this.acceptReview(m.reviewId, typeof m.file === 'string' ? m.file : undefined, m.all === true);
@@ -1051,9 +1056,19 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     if (this.leanEditor() || this.processes.size) this.status.show(); else this.status.hide();
     if ((!this.panel && !this.sidebar) || this.refreshing || this.disposed) return;
     this.refreshing = true;
+    let selected = this.selected;
     try {
       await this.pruneDeletedRuns();
-      const history = (view: vscode.Webview) => ({ ...historyPage(this.runs, this.historyFilters.get(view) ?? defaultHistoryFilter(), new Set(this.processes.keys())), busy: this.deletingRuns });
+      selected = this.selected;
+      const sendState = async (state: Data, reviewReady: boolean) => {
+        if (this.disposed || this.selected !== selected) return;
+        void vscode.commands.executeCommand('setContext', 'eureka.reviewReady', reviewReady);
+        const active = new Set(this.processes.keys());
+        await Promise.all(this.webviews().map(view => {
+          const history = historyPage(this.runs, this.historyFilters.get(view) ?? defaultHistoryFilter(), active);
+          return view.postMessage({ ...state, history: { ...history, busy: this.deletingRuns } });
+        }));
+      };
       const run = this.getRun(), editor = this.leanEditor(), settings = this.settings(), keyEndpoint = keyId(settings.baseUrl);
       if (this.keyStatus?.endpoint !== keyEndpoint || this.keyStatus.noBearerAuth !== settings.noBearerAuth) this.keyStatus = { endpoint: keyEndpoint, noBearerAuth: settings.noBearerAuth, configured: settings.noBearerAuth || !!(await this.context.secrets.get(keyEndpoint)) };
       const base = {
@@ -1061,7 +1076,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
         context: { file: editor ? vscode.workspace.asRelativePath(editor.document.uri) : undefined, selection: editor && !editor.selection.isEmpty ? `${editor.selection.start.line + 1}–${editor.selection.end.line + 1}` : undefined, model: settings.model, connected: this.keyStatus.configured, runtimeReady: this.dockerMode() ? settings.image !== 'eureka-lean:dev' : !!settings.harnessPath, trusted: vscode.workspace.isTrusted },
         workflows: workflows.map(([name, description]) => ({ name, description })),
       };
-      if (!run) { void vscode.commands.executeCommand('setContext', 'eureka.reviewReady', false); for (const view of this.webviews()) await view.postMessage({ ...base, history: history(view), review: null }); return; }
+      if (!run) { await sendState({ ...base, review: null }, false); return; }
       const reader = this.reader(run); await reader.read(); await this.captureReceipts(run);
       const turns = groupTurns(reader.visibleEvents).filter(tr => this.agentFilter === 'all' || tr.attempt === this.agentFilter);
       const agents = await Promise.all([...reader.agents.values()].map(async ({ artifacts: _artifacts, request, response: _response, candidate: _candidate, ...a }) => {
@@ -1073,15 +1088,18 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
         return { ...a, stream, hasCandidate: !!_candidate };
       }));
       const review = this.reviewSession?.runId === run.id ? publicReview(this.reviewSession) : null;
-      void vscode.commands.executeCommand('setContext', 'eureka.reviewReady', !!review && !review.busy && review.files.some(f => f.status === 'pending' || f.status === 'unsaved'));
+      const reviewReady = !!review && !review.busy && review.files.some(f => f.status === 'pending' || f.status === 'unsaved');
       const state = { ...base,
         run: { title: runTitle(run), workflow: run.workflow, prompt: run.prompt, model: run.model, status: run.status, files: run.files, exitCode: run.exitCode, owned: this.processes.has(run.id), reviewable: !!run.root, imported: !run.root, parentRun: run.parentRun, noteSources: run.noteSources, dismissed: run.dismissed },
         review, agents, usage: reader.usage,
         malformed: reader.malformed, error: reader.error, droppedEvents: reader.droppedEvents, agentLimitReached: reader.agentLimitReached, historical: reader.historyActive, hasEarlier: reader.hasEarlier,
         turns: turns.slice(-this.pageSize), totalTurns: turns.length, filter: this.agentFilter, tools: reader.totalTools, events: reader.seq,
       };
-      for (const view of this.webviews()) await view.postMessage({ ...state, history: history(view) });
-    } finally { this.refreshing = false; }
+      await sendState(state, reviewReady);
+    } finally {
+      this.refreshing = false;
+      if (this.selected !== selected && !this.disposed) await this.refresh();
+    }
   }
   async shutdown() {
     await this.historyReady;

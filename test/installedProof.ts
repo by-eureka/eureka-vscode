@@ -7,7 +7,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { Page } from 'playwright-core';
+import type { Frame, Page } from 'playwright-core';
 
 async function managedSetup(expectedDigest: string) {
   const extension = vscode.extensions.getExtension('by-eureka.eureka-lean')!;
@@ -129,7 +129,7 @@ async function chooseWorkflowFor(launch: () => Thenable<unknown>, whileChoosing?
   });
 }
 
-async function continueFromResult() {
+async function withDashboard(action: (frame: Frame) => Promise<void>) {
   await vscode.commands.executeCommand('eureka.openDashboard');
   // Attach the browser driver before VS Code creates the isolated webview frame.
   await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
@@ -139,10 +139,7 @@ async function continueFromResult() {
       for (const frame of page.frames()) {
         const task = frame.locator('body[data-layout="editor"] button[data-tab="task"]');
         if (!await task.isVisible()) continue;
-        await task.click();
-        await frame.getByLabel('Continue from this result').check();
-        await frame.getByLabel('Task instructions').fill('Submit the saved proof without changing either file.');
-        await frame.getByRole('button', { name: 'Send task', exact: true }).click();
+        await action(frame);
         return;
       }
       await delay(100);
@@ -152,6 +149,15 @@ async function continueFromResult() {
       tabs: document.querySelectorAll('button[data-tab]').length, frames: document.querySelectorAll('iframe').length,
     }))));
     throw new Error('The installed dashboard did not show its Task tab: ' + JSON.stringify(frames));
+  });
+}
+
+async function continueFromResult() {
+  await withDashboard(async frame => {
+    await frame.getByRole('tab', { name: 'Task', exact: true }).click();
+    await frame.getByLabel('Continue from this result').check();
+    await frame.getByLabel('Task instructions').fill('Submit the saved proof without changing either file.');
+    await frame.getByRole('button', { name: 'Send task', exact: true }).click();
   });
 }
 
@@ -165,7 +171,7 @@ async function twoModuleProject(workspace: string, original: ProofEdit) {
   const edits = [
     { file: original.file, before: 'import Proofs.Helper\n\n' + original.before,
       after: 'import Proofs.Helper\n\n' + original.after.replace('Nat.add_comm a b', 'helper_comm a b') },
-    { file: 'Proofs/Helper.lean', before: helper + 'by sorry\n', after: helper + 'Nat.add_comm a b\n' },
+    { file: 'Proofs/Helper.lean', before: helper + 'by\n  sorry\n', after: helper + 'Nat.add_comm a b\n' },
   ];
   await fs.writeFile(path.join(root, 'proof-files.json'), JSON.stringify(edits.map(edit => edit.file)));
   for (const edit of edits) await fs.writeFile(path.join(root, edit.file), edit.before);
@@ -196,7 +202,7 @@ export async function installedProof(workspace: string, image: string) {
     let calls;
     if (modelStep === 'diagnose') {
       const helper = edits[1];
-      calls = [call('write_file', { path: helper.file, content: helper.before + '\nexample : True := ' + diagnosticName + '\n' }),
+      calls = [call('write_file', { path: helper.file, content: helper.before.replace('  sorry', '  exact ' + diagnosticName) }),
         call('lean_update', { path: helper.file }), call('lean_sync', { path: helper.file })];
       modelStep = 'wait';
     } else if (modelStep === 'submitSeed') {
@@ -254,15 +260,27 @@ export async function installedProof(workspace: string, image: string) {
       try {
         for (let i = 0; i < 480 && requests < beforeStop + 2; i++) await delay(250);
         assert.equal(requests, beforeStop + 2, 'The controller returned the Lean tool results to the waiting model');
-        await vscode.commands.executeCommand('eureka.showFindings');
         const helper = edits[1], helperUri = vscode.Uri.file(path.join(project.root, helper.file));
-        const diagnostics = vscode.languages.getDiagnostics(helperUri).filter(d => d.source === 'Eureka candidate');
-        const finding = diagnostics.find(d => d.message.includes(diagnosticName));
-        assert.ok(finding, 'Expected the Lean candidate error on ' + helper.file + ': ' + JSON.stringify(diagnostics));
-        assert.equal(finding.severity, vscode.DiagnosticSeverity.Error);
-        assert.equal(finding.range.start.line, helper.before.split('\n').length);
+        const line = helper.before.split('\n').findIndex(source => source.includes('sorry'));
+        assert.ok(line > 0);
+        await withDashboard(async frame => {
+          await frame.getByRole('tab', { name: 'Task', exact: true }).click();
+          await frame.getByRole('button', { name: /Check Lean.*Helper\.lean/ }).click();
+          await frame.locator('#inspector-body .detail-text').filter({ hasText: diagnosticName }).waitFor();
+          await frame.getByRole('button', { name: 'Show in Problems' }).click();
+          const finding = () => vscode.languages.getDiagnostics(helperUri).find(d =>
+            d.source === 'Eureka candidate' && d.message.includes(diagnosticName));
+          for (let i = 0; i < 100 && !finding(); i++) await delay(50);
+          assert.equal(finding()?.severity, vscode.DiagnosticSeverity.Error);
+          assert.equal(finding()?.range.start.line, line);
+          await frame.getByRole('button', { name: 'Open source ↗' }).click();
+          const sourceOpened = () => vscode.window.activeTextEditor?.document.uri.fsPath === helperUri.fsPath &&
+            vscode.window.activeTextEditor.selection.active.line === line;
+          for (let i = 0; i < 100 && !sourceOpened(); i++) await delay(50);
+          assert.ok(sourceOpened(), 'Trace inspector opened the original proof file on its diagnostic line');
+        });
         assert.equal(await fs.readFile(helperUri.fsPath, 'utf8'), helper.before);
-        console.log('PASS Real Lean candidate error reached the VS Code Problems view on its original file and line');
+        console.log('PASS The installed trace inspector showed the Lean error, populated Problems and opened its source line');
       } finally {
         await vscode.commands.executeCommand('eureka.stop');
       }

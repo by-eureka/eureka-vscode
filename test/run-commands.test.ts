@@ -176,6 +176,27 @@ test('the dashboard opens the selected run log and reads the original failed too
   assert.equal(x.launch.mock.callCount(), 1);
 });
 
+test('dashboard Stop only interrupts the controller displayed by the sending view', async t => {
+  const x = await setup(t);
+  const panel = host.window.createWebviewPanel();
+  t.mock.method(host.window, 'createWebviewPanel', () => panel);
+  let receive!: (message: unknown) => void;
+  t.mock.method(panel.webview, 'onDidReceiveMessage', (listener: typeof receive) => { receive = listener; return host.resource(); });
+  const posted = t.mock.method(panel.webview, 'postMessage');
+  await command('runProject');
+  const [run] = x.records();
+  const since = posted.mock.callCount();
+  receive({ type: 'stop', runId: 'previous-run' });
+  receive({ type: 'stop' });
+  receive({ type: 'ready' });
+  await t.waitFor(() => assert.ok(posted.mock.calls.slice(since).some(c => (c.arguments[0] as { selected?: string }).selected === run.id)));
+  assert.equal(x.pipe.writableEnded, false);
+  receive({ type: 'stop', runId: run.id });
+  await t.waitFor(() => assert.equal(x.pipe.writableEnded, true));
+  x.child.emit('close', null);
+  await x.waitForStatus(run.directory, 'stopped');
+});
+
 test('Stop before the spawn notification stays stopped after the controller closes', async t => {
   const x = await setup(t);
   await command('runProject');

@@ -197,3 +197,61 @@ test('simultaneous readers observe the same completed read of the native trace',
   assert.deepEqual(await Promise.all([observe(), observe(), observe()]), ['verified', 'verified', 'verified']);
   assert.equal(reader.seq, 1);
 });
+
+test('switching runs drops a delayed source or record click even if the path and sequence exist in both runs', async t => {
+  const { context, storage, state } = await profile(t);
+  const editor = dashboard(t);
+  const file = 'Proof.lean';
+  const runs = await Promise.all(['Algebra', 'Geometry'].map(async title => {
+    const directory = path.join(storage, title);
+    await fs.mkdir(directory);
+    await fs.writeFile(path.join(directory, file), '-- ' + title + '\nexample : True := trivial\n');
+    await fs.writeFile(path.join(directory, 'trace.jsonl'), lines([{ event: 'model', turn: 1, text: title }]));
+    return { id: randomUUID(), title, directory, root: directory, files: [file], workflow: 'autoprove', status: 'completed', started: 1 };
+  }));
+  state.set('runs', runs);
+  const opened = t.mock.method(host.workspace, 'openTextDocument', async (uri: ReturnType<typeof host.Uri.file>) => ({ uri, lineCount: 3 }));
+  const shown = t.mock.method(host.window, 'showTextDocument');
+  activate(context);
+  await command('openDashboard');
+  for (const run of runs) {
+    const since = editor.states.length;
+    editor.receive({ type: 'select', id: run.id });
+    await editor.next(m => m.selected === run.id && m.events === 1, since);
+  }
+  const since = editor.states.length;
+  for (const run of runs) {
+    editor.receive({ type: 'source', file, line: 1, runId: run.id });
+    editor.receive({ type: 'detail', kind: 'answer', seq: 1, runId: run.id, requestId: run.title });
+  }
+  await editor.next(m => m.requestId === 'Geometry' && m.text === 'Geometry', since);
+  await t.waitFor(() => assert.ok(shown.mock.callCount()));
+  assert.deepEqual(opened.mock.calls.map(c => c.arguments[0].fsPath), [await fs.realpath(path.join(runs[1].root, file))]);
+  assert.ok(!editor.states.slice(since).some(m => m.requestId === 'Algebra'));
+});
+
+test('opening a new task while a trace is being read never repaints the old task', async t => {
+  const { TraceReader } = await import('../src/trace');
+  const { context, storage, state } = await profile(t);
+  const editor = dashboard(t);
+  const id = randomUUID();
+  await fs.writeFile(path.join(storage, 'trace.jsonl'), lines([{ event: 'model', turn: 1, text: 'previous task' }]));
+  state.set('runs', [{ id, directory: storage, files: [], workflow: 'autoprove', status: 'completed', started: 1 }]);
+  activate(context);
+  await command('openDashboard');
+  editor.receive({ type: 'ready' });
+  await editor.next(m => m.selected === id && m.events === 1, 0);
+  let resume!: () => void;
+  const held = new Promise<void>(resolve => { resume = resolve; });
+  const read = t.mock.method(TraceReader.prototype, 'read', () => held);
+  try {
+    editor.receive({ type: 'ready' });
+    await t.waitFor(() => assert.ok(read.mock.callCount()));
+    await command('newTask');
+    const since = editor.states.length;
+    resume();
+    const next = await editor.next(m => m.type === 'state', since);
+    assert.equal(next.selected, null);
+    assert.equal(next.run, undefined);
+  } finally { resume(); }
+});
