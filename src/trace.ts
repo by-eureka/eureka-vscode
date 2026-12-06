@@ -86,6 +86,19 @@ export function normalizeEvent(seq: number, event: Data, offset = 0, length = 0)
   return { seq, ts: count(event.ts_ms), attempt: typeof event.attempt === 'string' ? event.attempt.slice(0, 256) : 'harness', event: String(event.event).slice(0, 128), turn: typeof event.turn === 'number' ? event.turn : undefined, data, offset, length };
 }
 
+/** Read a byte window without losing a record that starts exactly at its left edge. */
+async function readRecordWindow(handle: fs.FileHandle, end: number, limit: number) {
+  const start = Math.max(0, end - limit);
+  const readFrom = Math.max(0, start - 1);
+  const buffer = Buffer.alloc(end - readFrom);
+  const { bytesRead } = await handle.read(buffer, 0, buffer.length, readFrom);
+  const data = buffer.subarray(0, bytesRead);
+  if (start === 0) return { start, offset: 0, data };
+  const newline = data.indexOf(10);
+  const skip = newline === -1 ? data.length : newline + 1;
+  return { start, offset: readFrom + skip, data: data.subarray(skip) };
+}
+
 /** Complete-line tailing, with inode/truncation detection, derived from trace_report.py. */
 export class TraceReader {
   offset = 0;
@@ -187,19 +200,19 @@ export class TraceReader {
   async previousPage(): Promise<void> {
     const end = this.historyCursor ?? this.events[0]?.offset ?? 0;
     if (!end) return;
-    const start = Math.max(0, end - TRACE_LIMITS.maxLineBytes), handle = await fs.open(this.file, 'r');
+    const handle = await fs.open(this.file, 'r');
     try {
       const stat = await handle.stat();
       if (`${stat.dev}:${stat.ino}` !== this.identity) throw new Error('Trace was replaced. Return to the live view.');
-      const buffer = Buffer.alloc(end - start), { bytesRead } = await handle.read(buffer, 0, buffer.length, start);
-      let begin = start ? buffer.indexOf(10) + 1 : 0;
+      const { start, offset, data: buffer } = await readRecordWindow(handle, end, TRACE_LIMITS.maxLineBytes);
+      let begin = 0;
       const events: TraceEvent[] = [];
-      for (let i = begin; i < bytesRead; i++) {
+      for (let i = begin; i < buffer.length; i++) {
         if (buffer[i] !== 10) continue;
         try {
           const raw = JSON.parse(buffer.subarray(begin, i).toString('utf8'));
           if (raw && typeof raw === 'object' && typeof raw.event === 'string' && !['request_start', 'request_end'].includes(raw.event)) {
-            events.push(normalizeEvent(-(start + begin + 1), raw, start + begin, i - begin + 1));
+            events.push(normalizeEvent(-(offset + begin + 1), raw, offset + begin, i - begin + 1));
             if (events.length > TRACE_LIMITS.maxEvents) events.shift();
           }
         } catch { /* Malformed or incomplete records cannot block historical paging. */ }
@@ -260,10 +273,9 @@ export function groupTurns(events: TraceEvent[]): Turn[] {
 export async function streamPreview(file: string): Promise<{ kind: string; text: string; bytes: number }> {
   const handle = await fs.open(file, 'r');
   try {
-    const size = (await handle.stat()).size, start = Math.max(0, size - 65536), buffer = Buffer.alloc(size - start);
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, start);
-    const lines = buffer.subarray(0, bytesRead).toString('utf8').split('\n');
-    if (start) lines.shift();
+    const size = (await handle.stat()).size;
+    const { data } = await readRecordWindow(handle, size, 65536);
+    const lines = data.toString('utf8').split('\n');
     let text = '', kind = '';
     for (const line of lines) {
       try {
