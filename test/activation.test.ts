@@ -6,7 +6,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { beforeEach, test, type TestContext } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import type { Disposable, ExtensionContext } from 'vscode';
+import type { Disposable, ExtensionContext, InputBoxOptions } from 'vscode';
 import type { HistoryRun } from '../src/runHistory';
 import { rememberRunDeletion } from '../src/runHistory';
 import * as host from './fixtures/activationHost';
@@ -29,6 +29,12 @@ async function profile(t: TestContext) {
   const storage = await fs.mkdtemp(path.join(os.tmpdir(), 'eureka-activation-'));
   const state = new Map<string, unknown>();
   const subscriptions: Disposable[] = [];
+  const keys = new Map<string, string>();
+  const secrets = {
+    onDidChange: host.resource,
+    store: async (name: string, value: string) => { keys.set(name, value); },
+    delete: async (name: string) => { keys.delete(name); },
+  };
   const context = {
     subscriptions,
     globalStorageUri: { fsPath: storage },
@@ -36,12 +42,12 @@ async function profile(t: TestContext) {
       get: (key: string, fallback: unknown) => state.get(key) ?? fallback,
       update: async (key: string, value: unknown) => { state.set(key, value); },
     },
-    secrets: { onDidChange: host.resource },
+    secrets,
   } as unknown as ExtensionContext;
   t.after(async () => {
     try { await deactivate(); } finally { await fs.rm(storage, { recursive: true, force: true }); }
   });
-  return { context, storage, state, subscriptions };
+  return { context, storage, state, subscriptions, secrets, keys };
 }
 
 test('repeated startup registers every advertised command, respects workspace trust, and releases each editor resource once', async t => {
@@ -235,4 +241,116 @@ test('a storage error partway through a deletion leaves the remaining run availa
   await host.handlers.get('eureka.deleteRuns')!();
   assert.deepEqual(state.get('runs'), []);
   assert.deepEqual((await fs.readdir(path.join(storage, 'deleted-runs'))).sort(), [local.id, other.id].sort());
+});
+
+const remoteEndpoint = 'https://provider.example/v1';
+const localEndpoint = 'http://localhost:8000/v1';
+const modelSteps = ['model endpoint', 'model identifier', 'endpoint authentication', 'API key', 'token score policy'] as const;
+type ModelStep = typeof modelSteps[number];
+
+async function modelProfile(t: TestContext, local = false, cancelAt?: ModelStep) {
+  const { context, keys, secrets } = await profile(t);
+  const settings = new Map<string, unknown>([['baseUrl', remoteEndpoint], ['model', 'previous-model']]);
+  const update = t.mock.fn(async (name: string, value: unknown, target: number) => {
+    assert.equal(target, host.ConfigurationTarget.Global);
+    settings.set(name, value);
+  });
+  t.mock.method(host.workspace, 'getConfiguration', (section: string) => {
+    assert.equal(section, 'eureka');
+    return { get: (key: string, fallback?: unknown) => settings.get(key) ?? fallback, update };
+  });
+  const prompts: string[] = [];
+  const step = (title: string | undefined) => {
+    const name = title?.replace(/^Eureka: /, '');
+    assert.ok(name && modelSteps.some(s => s === name), title);
+    prompts.push(name);
+    return name;
+  };
+  t.mock.method(host.window, 'showInputBox', async (options: InputBoxOptions) => {
+    const name = step(options.title);
+    if (name === cancelAt) return undefined;
+    const validate = options.validateInput!;
+    if (name === 'model endpoint') {
+      assert.equal(options.value, remoteEndpoint);
+      assert.match(String(await validate('http://provider.example/v1')), /HTTPS/);
+      const url = (local ? localEndpoint : remoteEndpoint) + '/';
+      assert.equal(await validate(url), undefined);
+      return url;
+    }
+    if (name === 'model identifier') {
+      assert.equal(options.value, 'previous-model');
+      assert.match(String(await validate('  ')), /model identifier/);
+      assert.equal(await validate(' test-model '), undefined);
+      return ' test-model ';
+    }
+    assert.equal(name, 'API key');
+    assert.equal(options.password, true);
+    assert.match(String(await validate('  ')), /API key/);
+    assert.equal(await validate(' fixture-token '), undefined);
+    return ' fixture-token ';
+  });
+  t.mock.method(host.window, 'showQuickPick', async (choices: readonly unknown[], options: { title: string }) => {
+    const name = step(options.title);
+    if (name === cancelAt) return undefined;
+    if (name === 'endpoint authentication') {
+      const answer = choices.find(item => typeof item === 'string' && item.startsWith(local ? 'No bearer' : 'API key'));
+      assert.ok(answer);
+      return answer;
+    }
+    assert.equal(name, 'token score policy');
+    const choicesWithPolicy = choices as { value: boolean }[];
+    const policy = choicesWithPolicy.find(option => option.value === !local);
+    assert.ok(policy);
+    return policy;
+  });
+  const notice = t.mock.method(host.window, 'showInformationMessage');
+  activate(context);
+  return { prompts, settings, keys, secrets, notice, update };
+}
+
+for (const cancelAt of modelSteps) {
+  test('cancelling model configuration at ' + cancelAt + ' leaves settings and credentials intact', async t => {
+    const { prompts, keys, settings, update, notice } = await modelProfile(t, false, cancelAt);
+    keys.set('eureka.apiKey:' + remoteEndpoint, 'previous-fixture-token');
+    await host.handlers.get('eureka.configureModel')!();
+    assert.deepEqual(prompts, modelSteps.slice(0, modelSteps.indexOf(cancelAt) + 1));
+    assert.equal(update.mock.callCount(), 0);
+    assert.equal(settings.get('model'), 'previous-model');
+    assert.deepEqual([...keys.values()], ['previous-fixture-token']);
+    assert.equal(notice.mock.callCount(), 0);
+    assert.equal(host.window.showErrorMessage.mock.callCount(), 0);
+  });
+}
+
+test('a remote model stores its key per endpoint and clearing it preserves another endpoint', async t => {
+  const { prompts, keys, settings, notice } = await modelProfile(t);
+  keys.set('eureka.apiKey:https://elsewhere.example/v1', 'other-fixture-token');
+  await host.handlers.get('eureka.configureModel')!();
+  assert.deepEqual(prompts, modelSteps);
+  assert.deepEqual(Object.fromEntries(settings), { baseUrl: remoteEndpoint, model: 'test-model', noBearerAuth: false, logprobs: true });
+  assert.equal(keys.get('eureka.apiKey:' + remoteEndpoint), 'fixture-token');
+  await host.handlers.get('eureka.clearKey')!();
+  assert.deepEqual([...keys], [['eureka.apiKey:https://elsewhere.example/v1', 'other-fixture-token']]);
+  assert.equal(notice.mock.callCount(), 2);
+  assert.equal(host.window.showErrorMessage.mock.callCount(), 0);
+});
+
+test('local model setup can omit both bearer authentication and output token scores', async t => {
+  const { prompts, keys, settings, notice } = await modelProfile(t, true);
+  await host.handlers.get('eureka.configureModel')!();
+  assert.deepEqual(prompts, modelSteps.filter(name => name !== 'API key'));
+  assert.deepEqual(Object.fromEntries(settings), { baseUrl: localEndpoint, model: 'test-model', noBearerAuth: true, logprobs: false });
+  assert.equal(keys.size, 0);
+  assert.equal(notice.mock.callCount(), 1);
+  assert.equal(host.window.showErrorMessage.mock.callCount(), 0);
+});
+
+test('a locked credential store leaves the previous model active and reports the error', async t => {
+  const { secrets, settings, update, notice } = await modelProfile(t);
+  t.mock.method(secrets, 'store', async () => { throw new Error('Credential store is locked'); });
+  await host.handlers.get('eureka.configureModel')!();
+  assert.equal(settings.get('model'), 'previous-model');
+  assert.equal(update.mock.callCount(), 0);
+  assert.equal(notice.mock.callCount(), 0);
+  assert.match(host.window.showErrorMessage.mock.calls[0].arguments[0], /Credential store is locked/);
 });
