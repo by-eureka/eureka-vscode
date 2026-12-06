@@ -14,8 +14,8 @@ done < <(git ls-files -z -- 'scripts/*.py' 'runtime/*.py')
 "$python_bin" -m coverage run -m unittest discover -s test -p 'test_unit_*.py' -v
 "$python_bin" -m coverage combine
 "$python_bin" -m coverage json -o "$EUREKA_PYTHON_COVERAGE_DIR/unit.json" "${files[@]}"
-"$python_bin" -m coverage report --fail-under=57 "${files[@]}"
-"$python_bin" -m coverage report --fail-under=100 runtime/controller.py runtime/preflight.py scripts/native-controller.py scripts/release/pin-core.py
+"$python_bin" -m coverage report --fail-under=71 "${files[@]}"
+"$python_bin" -m coverage report --fail-under=100 runtime/controller.py runtime/preflight.py scripts/native-controller.py scripts/release/pin-core.py scripts/release/collect.py
 "$python_bin" -m coverage erase
 "$python_bin" -m coverage run -m unittest discover -s test -p 'test_*.py' -v
 "$python_bin" -m coverage combine
