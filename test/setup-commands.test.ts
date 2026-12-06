@@ -5,7 +5,7 @@ import { test, type TestContext } from 'node:test';
 import * as docker from '../src/docker';
 import * as invocation from '../src/invocation';
 import { projectSpec } from '../src/project';
-import { installProfile } from '../src/setup';
+import * as setupOptions from '../src/setup';
 import * as host from './fixtures/activationHost';
 import { activate, deactivate, profile } from './fixtures/testExtension';
 
@@ -141,7 +141,7 @@ test('native setup checks project pins, installer status and the ready receipt b
     x.execute.mock.mockImplementationOnce(async task => { x.finish(task, code); });
     await command('setup'); assert.match(warning.mock.calls.at(-1)!.arguments[0], reason);
   }
-  const install = installProfile(x.storage, x.lock);
+  const install = setupOptions.installProfile(x.storage, x.lock);
   await fs.mkdir(install.root, { recursive: true });
   const ready = path.join(install.root, 'ready.json');
   await fs.writeFile(ready, '{}'); await command('setup');
@@ -191,20 +191,25 @@ test('a project preparation prompt answered after shutdown leaves the workspace 
   assert.equal(await projectSpec(x.root), undefined);
 });
 
-test('a native setup checks each tool and restores prior settings when a write fails partway', async t => {
-  const x = await setup(t, 'native'), install = installProfile(x.storage, x.lock);
-  x.pick.mock.mockImplementation(async () => ({ mode: 'user' }));
-  const bin = path.join(x.storage, 'bin'), harness = path.join(install.source, 'harness/target/debug/harness');
-  const skill = path.join(install.source, 'lean-beam/skills/lean-beam/SKILL.md');
-  for (const directory of [bin, path.dirname(harness), path.dirname(skill), install.packages])
+async function nativeCheckout(t: TestContext, storage: string, source: string, packages: string) {
+  const bin = path.join(storage, 'bin'), harness = path.join(source, 'harness/target/debug/harness');
+  const skill = path.join(source, 'lean-beam/skills/lean-beam/SKILL.md');
+  for (const directory of [bin, path.dirname(harness), path.dirname(skill), packages])
     await fs.mkdir(directory, { recursive: true });
   await fs.writeFile(skill, 'fixture');
   await fs.writeFile(harness, '#!/bin/sh\necho --unlimited-turns\n', { mode: 0o755 });
-  await fs.writeFile(path.join(install.root, 'ready.json'), JSON.stringify({ ...install, revision: x.lock.harnessTree }));
-  const checked = path.join(x.storage, 'commands');
+  const checked = path.join(storage, 'commands');
   for (const program of ['elan', 'bwrap', 'systemd-run', 'docker'])
     await fs.writeFile(path.join(bin, program), '#!/bin/sh\necho "' + program + ' $*" >> "$CHECKED"\n', { mode: 0o755 });
   t.mock.method(invocation, 'controllerEnv', () => ({ PATH: bin, CHECKED: checked }));
+  return checked;
+}
+
+test('a native setup checks each tool and restores prior settings when a write fails partway', async t => {
+  const x = await setup(t, 'native'), install = setupOptions.installProfile(x.storage, x.lock);
+  x.pick.mock.mockImplementation(async () => ({ mode: 'user' }));
+  const checked = await nativeCheckout(t, x.storage, install.source, install.packages);
+  await fs.writeFile(path.join(install.root, 'ready.json'), JSON.stringify({ ...install, revision: x.lock.harnessTree }));
   x.values.maxTurns = 0;
   x.write.mock.mockImplementationOnce(async () => { throw new Error('settings unavailable'); }, 1);
   const previous = { ...x.values };
@@ -217,6 +222,46 @@ test('a native setup checks each tool and restores prior settings when a write f
   assert.deepEqual(probes.slice(-5), ['elan --version', 'bwrap --version', 'systemd-run --user --wait --pipe --quiet true',
     'docker info --format {{.ServerVersion}}', 'docker image inspect ' + install.image]);
   assert.equal(x.execute.mock.calls.at(-1)?.arguments[0].execution.args.includes('--allow-system'), false);
+});
+
+test('Check Setup saves the chosen native checkout only after its project packages and runtime pass', async t => {
+  const x = await setup(t, 'native');
+  x.values.harnessPath = '';
+  const checkout = path.join(x.storage, 'my dev checkout'), packages = path.join(checkout, 'lean-packages-dev');
+  const checked = await nativeCheckout(t, x.storage, checkout, packages);
+  await fs.writeFile(path.join(x.root, 'lake-manifest.json'), JSON.stringify({ packages: [{ name: 'mathlib' }] }));
+  x.pick.mock.mockImplementation(async () => ({ mode: 'existing' }));
+  const dialog = t.mock.method(host.window, 'showOpenDialog', async () => undefined as ReturnType<typeof host.Uri.file>[] | undefined);
+  await command('checkSetup');
+  assert.deepEqual(x.updates, []);
+  dialog.mock.mockImplementation(async () => [host.Uri.file(checkout)]);
+  await command('checkSetup');
+  assert.match(error(), /missing prepared packages: mathlib/);
+  assert.equal(x.values.harnessPath, '');
+  await assert.rejects(fs.access(checked), { code: 'ENOENT' });
+  await fs.mkdir(path.join(packages, 'mathlib'));
+  await command('checkSetup');
+  assert.deepEqual(x.updates, ['harnessPath']);
+  assert.equal(x.values.harnessPath, checkout);
+  assert.match(x.info.mock.calls.at(-1)!.arguments[0], /selected Eureka checkout passed/);
+  const before = await fs.readFile(checked, 'utf8');
+  assert.match(before, /docker image inspect previous-image/);
+  const picks = x.pick.mock.callCount();
+  await command('checkSetup');
+  assert.equal(x.pick.mock.callCount(), picks);
+  assert.equal(await fs.readFile(checked, 'utf8'), before + before);
+  assert.equal(x.execute.mock.callCount(), 0);
+});
+
+test('setup on an unsupported extension host shows the remote Linux instructions before selecting a runtime', async t => {
+  const x = await setup(t);
+  const windows = setupOptions.setupPlatform('win32');
+  t.mock.method(setupOptions, 'setupPlatform', () => windows);
+  await command('setup');
+  assert.match(x.info.mock.calls.at(-1)!.arguments[0], /extension on your Linux machine/);
+  assert.equal(x.pick.mock.callCount(), 0);
+  assert.equal(x.execute.mock.callCount(), 0);
+  assert.deepEqual(x.updates, []);
 });
 
 test('a proof can run its own first-time setup and dismiss the workflow afterwards', async t => {
