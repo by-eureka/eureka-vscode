@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node", "vscode-types-current"],
+    "paths": {
+      "vscode": ["./node_modules/vscode-types-current/index.d.ts"]
+    }
+  }
+}

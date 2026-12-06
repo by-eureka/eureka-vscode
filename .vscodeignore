@@ -1,7 +1,7 @@
 .vscode/**
 src/**
 test/**
-tsconfig.json
+tsconfig*.json
 package-lock.json
 dist/test/**
 **/*.map

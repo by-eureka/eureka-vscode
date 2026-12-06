@@ -39,6 +39,8 @@ jobs:
           cache: npm
           cache-dependency-path: package-lock.json
       - run: npm ci
+      - name: Type-check against the current VS Code API
+        run: npm run check:current-api
       - run: npm run test:coverage
       - name: Require full coverage of receipts, controller startup, lemma ranges, reviews and note import
         run: >-
