@@ -25,6 +25,13 @@ export function lemmaCandidates(text: string) {
     const match = /^\s*(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable)\s+)*lemma\s+(«[^»]+»|[^\s:({]+)/u.exec(line);
     if (!match) return [];
     const column = match[0].length - match[1].length;
-    return [{ line: index, column, name: match[1], singleLine: line.includes(':=') }];
+    // Lean may report a definition before it has supplied folding ranges.
+    // Only use this line alone when it has a body and no indented continuation.
+    let next = index + 1;
+    while (next < lines.length && !lines[next].trim()) next++;
+    const indent = line.search(/\S/);
+    const continued = next < lines.length && lines[next].search(/\S/) > indent;
+    const singleLine = /:=\s*\S/.test(line) && !/\bby\s*$/.test(line) && !continued;
+    return [{ line: index, column, name: match[1], singleLine }];
   });
 }

@@ -23,12 +23,14 @@ jobs:
       - run: npm run test:coverage
       - name: Qualify preview collection against offline CI artifacts
         run: python3 -m unittest discover -s test -p 'test_release_candidate.py' -v
-      - name: Require full coverage of candidate receipts and controller startup
+      - name: Require full coverage of candidate receipts, controller startup and Lean lemma ranges
         run: >-
           npx --no-install c8 check-coverage --100 --per-file
           --include=src/candidate.ts --include=dist/src/candidate.js
           --include=src/invocation.ts --include=dist/src/invocation.js
           --include=src/controller.ts --include=dist/src/controller.js
+          --include=src/declarations.ts --include=dist/src/declarations.js
+          --include=src/leanLenses.ts --include=dist/src/leanLenses.js
       - name: Require all dashboard source lines to run in the webview unit tests
         run: npx --no-install c8 check-coverage --lines 100 --per-file --include=media/dashboard.js
       - name: Check extension activation coverage

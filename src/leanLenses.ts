@@ -6,11 +6,11 @@ const cached = new WeakMap<vscode.TextDocument, { version: number; at: number; r
  * Require a self-definition from the real Lean LSP and use its folding ranges
  * for the command body. No textual candidate alone becomes a runnable lens. */
 export async function leanLemmaRanges(document: vscode.TextDocument, token: vscode.CancellationToken): Promise<vscode.Range[]> {
+  if (token.isCancellationRequested || document.isClosed) return [];
   let previous;
   while ((previous = pending.get(document))) {
     const ranges = await previous.result;
-    if (pending.get(document) === previous) pending.delete(document);
-    if (token.isCancellationRequested) return [];
+    if (token.isCancellationRequested || document.isClosed) return [];
     if (previous.version === document.version && ranges.length) return ranges;
   }
   const hit = cached.get(document);
