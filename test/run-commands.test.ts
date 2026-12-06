@@ -527,20 +527,20 @@ async function composer(t: TestContext) {
   t.mock.method(host.window, 'createWebviewPanel', () => panel);
   let receive!: (message: unknown) => void;
   t.mock.method(panel.webview, 'onDidReceiveMessage', (listener: typeof receive) => { receive = listener; return host.resource(); });
-  let ready = 0;
+  const replies = new Map<string, string | undefined>();
   const errors: string[] = [];
-  t.mock.method(panel.webview, 'postMessage', async (message: { type: string; message: string }) => {
-    if (message.type === 'taskReady') ready++;
+  t.mock.method(panel.webview, 'postMessage', async (message: { type: string; message: string; requestId: string; runId?: string }) => {
+    if (message.type === 'taskReady') replies.set(message.requestId, message.runId);
     if (message.type === 'error') errors.push(message.message);
     return true;
   });
   await command('openDashboard');
   return async (continueFrom: string, scope = 'project') => {
-    const previous = ready;
+    const requestId = randomUUID();
     errors.length = 0;
-    receive({ type: 'startTask', workflow: 'autoprove', scope, prompt: 'Try induction on the saved proof.', continueFrom });
-    await t.waitFor(() => assert.equal(ready, previous + 1), { timeout: 3000, interval: 5 });
-    return errors;
+    receive({ type: 'startTask', requestId, workflow: 'autoprove', scope, prompt: 'Try induction on the saved proof.', continueFrom });
+    await t.waitFor(() => assert.ok(replies.has(requestId)), { timeout: 3000, interval: 5 });
+    return { errors, runId: replies.get(requestId) };
   };
 }
 
@@ -578,11 +578,12 @@ for (const multiple of [false, true]) {
   test('a follow-up keeps its own ' + (multiple ? 'multi-file' : 'single-file') + ' seed after the parent run is removed', async t => {
     const x = await savedCandidate(t, multiple);
     const send = await composer(t);
-    await send(x.id, multiple ? 'selection' : 'project');
+    const reply = await send(x.id, multiple ? 'selection' : 'project');
     assert.equal(x.launch.mock.callCount(), 1, errorMessage());
     try {
       const [invocation, dir] = x.launch.mock.calls[0].arguments;
       assert.ok(invocation && dir);
+      assert.equal(reply.runId, path.basename(dir));
       const index = invocation.args.indexOf('--seed');
       assert.ok(index >= 0);
       const seed = invocation.args[index + 1];
@@ -606,7 +607,7 @@ test('missing history or a run without a saved result never starts a fresh paid 
   const x = await savedCandidate(t, false, false), send = await composer(t);
   try {
     for (const id of [randomUUID(), x.id]) {
-      await send(id);
+      assert.equal((await send(id)).runId, undefined);
       assert.equal(x.launch.mock.callCount(), 0, 'A follow-up needs its selected saved result');
       assert.deepEqual(x.records().map(run => run.id), [x.id]);
     }
@@ -616,7 +617,8 @@ test('missing history or a run without a saved result never starts a fresh paid 
 test('a modified saved candidate is refused before staging or launching the next controller', async t => {
   const x = await savedCandidate(t, false), send = await composer(t);
   await fs.appendFile(x.artifact, '-- edited after verification\n');
-  const errors = await send(x.id);
+  const { errors, runId } = await send(x.id);
+  assert.equal(runId, undefined);
   assert.equal(x.launch.mock.callCount(), 0);
   await t.waitFor(() => assert.match(errors.join(' '), /changed after capture/i));
   assert.deepEqual(await fs.readdir(path.dirname(x.directory)), [x.id]);

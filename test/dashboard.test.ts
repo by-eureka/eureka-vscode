@@ -259,6 +259,8 @@ test('a follow-up uses the selected candidate once and a new run clears that sel
   state.selected = 'follow-up-run';
   Object.assign(state.run, { owned: true, status: 'running', parentRun: starts[0].continueFrom });
   post(state);
+  assert.equal(prompt.value, 'Now prove the converse');
+  post({ type: 'taskReady', requestId: starts[0].requestId, runId: state.selected });
   assert.equal(prompt.value, '');
   assert.equal(checkbox.checked, false);
   assert.equal(doc.querySelector<HTMLSelectElement>('#scope')!.disabled, false);
@@ -290,12 +292,12 @@ test('review discard preserves history access and keyboard tabs support arrow na
   dom.window.close();
 });
 test('cancelled task setup reenables the composer without consuming the draft', () => {
-  const { dom, post } = harness('task'); const state = workbenchState(1); state.selected = null; delete state.run; post(state);
+  const { dom, post, messages } = harness('task'); const state = workbenchState(1); state.selected = null; delete state.run; post(state);
   const prompt = dom.window.document.getElementById('prompt') as HTMLTextAreaElement;
   prompt.value = 'Keep this draft'; prompt.dispatchEvent(new dom.window.Event('input'));
   dom.window.document.getElementById('composer')!.dispatchEvent(new dom.window.Event('submit', { cancelable: true }));
   const send = dom.window.document.getElementById('send-task') as HTMLButtonElement; assert.equal(send.disabled, true);
-  post({ type: 'taskReady' }); assert.equal(send.disabled, false); assert.equal(prompt.value, 'Keep this draft');
+  post({ type: 'taskReady', requestId: messages.at(-1).requestId }); assert.equal(send.disabled, false); assert.equal(prompt.value, 'Keep this draft');
   dom.window.close();
 });
 
@@ -519,6 +521,9 @@ test('keyboard submission respects composition and sends one task until the host
   assert.equal(doc.getElementById('error-banner')!.hidden, true);
   assert.equal(prompt.value, '  Finish the induction  ');
   enter();
+  assert.equal(messages.filter(m => m.type === 'startTask').length, 1);
+  post({ type: 'taskReady', requestId: messages.find(m => m.type === 'startTask').requestId });
+  enter();
   assert.equal(messages.filter(m => m.type === 'startTask').length, 2);
 });
 
@@ -555,4 +560,39 @@ test('reopening a dashboard restores the task draft, workflow and scope without 
     assert.equal(restored.querySelector<HTMLTextAreaElement>('#prompt')!.value, 'Explain these lines');
   }
   assert.equal(next.messages.some(m => m.type === 'startTask'), false);
+});
+
+test('selecting history during launch preserves new writing and only the matching reply releases the composer', t => {
+  const { dom, post, messages, saved } = harness('task');
+  t.after(() => dom.window.close());
+  const state = workbenchState(1);
+  post(state);
+  const doc = dom.window.document;
+  const draft = doc.querySelector<HTMLTextAreaElement>('#prompt')!;
+  const composer = doc.querySelector<HTMLFormElement>('#composer')!;
+  const submit = doc.querySelector<HTMLButtonElement>('#send-task')!;
+  const write = (text: string) => { draft.value = text; draft.dispatchEvent(new dom.window.Event('input')); };
+  write('Check the induction step');
+  composer.requestSubmit();
+  const first = messages.at(-1);
+  write('Try the base case next');
+  state.selected = 'another-saved-run';
+  post(state);
+  assert.equal(draft.value, 'Try the base case next');
+  post({ type: 'error', message: 'A different command failed.' });
+  post({ type: 'taskReady', requestId: 'another-dashboard', runId: 'unrelated' });
+  assert.equal(submit.disabled, true);
+  composer.requestSubmit();
+  assert.equal(messages.filter(m => m.type === 'startTask').length, 1);
+  post({ type: 'taskReady', requestId: first.requestId, runId: 'started-run' });
+  assert.equal(submit.disabled, false);
+  assert.equal(saved().draft, 'Try the base case next');
+  composer.requestSubmit();
+  const second = messages.at(-1);
+  assert.notEqual(first.requestId, second.requestId);
+  post({ type: 'taskReady', requestId: first.requestId, runId: 'started-run' });
+  assert.equal(submit.disabled, true);
+  post({ type: 'taskReady', requestId: second.requestId, runId: 'next-run' });
+  assert.equal(draft.value, '');
+  assert.equal(saved().draft, '');
 });
