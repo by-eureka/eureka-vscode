@@ -13,11 +13,18 @@ export const resource = () => {
 };
 
 const file = (fsPath: string) => ({ scheme: 'file', fsPath, toString: () => pathToFileURL(fsPath).href });
-export const Uri = { file, joinPath: (root: ReturnType<typeof file>, ...parts: string[]) => file(path.join(root.fsPath, ...parts)) };
+export const Uri = { file, from: (value: { scheme: string; path: string }) => ({
+  scheme: value.scheme, fsPath: value.path, toString: () => value.scheme + ':' + value.path,
+}), joinPath: (root: ReturnType<typeof file>, ...parts: string[]) => file(path.join(root.fsPath, ...parts)) };
 export const ProgressLocation = { Notification: 15, Window: 10 };
 export const ViewColumn = { Beside: -2 };
 export class Range {
-  constructor(readonly start: number, readonly end: number) {}
+  constructor(readonly start: number, readonly end: number, readonly endLine?: number, readonly endCharacter?: number) {}
+}
+export const DiagnosticSeverity = { Error: 0, Warning: 1 };
+export class Diagnostic {
+  source?: string;
+  constructor(readonly range: Range, readonly message: string, readonly severity: number) {}
 }
 export class WorkspaceEdit {
   replacements: { uri: ReturnType<typeof file>; range: Range; text: string }[] = [];
@@ -63,11 +70,12 @@ export const workspace = {
     get: (_key: string, fallback?: unknown): unknown => fallback,
     update: async (_key: string, _value: unknown, _target: number) => {},
   }),
-  onDidCloseTextDocument: resource,
-  registerTextDocumentContentProvider: resource,
+  onDidCloseTextDocument: (_listener: (doc: { uri: ReturnType<typeof file> }) => void) => resource(),
+  registerTextDocumentContentProvider: (_scheme: string, _provider: { provideTextDocumentContent(uri: ReturnType<typeof file>): string }) => resource(),
 };
 export const languages = {
-  createDiagnosticCollection: () => ({ ...resource(), clear() {} }),
+  createDiagnosticCollection: () => ({ ...resource(), clear() {}, set(_uri: ReturnType<typeof file>, _diagnostics: Diagnostic[]) {} }),
+  setTextDocumentLanguage: async (_document: unknown, _language: string) => {},
   registerCodeActionsProvider: resource,
   registerCodeLensProvider: resource,
 };

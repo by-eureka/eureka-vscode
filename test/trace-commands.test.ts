@@ -1,0 +1,161 @@
+import * as assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
+import { test, type TestContext } from 'node:test';
+import * as host from './fixtures/activationHost';
+import { activate, deactivate, profile } from './fixtures/testExtension';
+import type { Data } from '../src/trace';
+
+const command = (name: string) => host.handlers.get('eureka.' + name)!();
+const uri = host.Uri.file;
+const lines = (events: Data[]) => events.map(e => JSON.stringify({ attempt: 'lead', ts_ms: 1, ...e })).join('\n') + '\n';
+
+function dashboard(t: TestContext) {
+  const panel = host.window.createWebviewPanel();
+  t.mock.method(host.window, 'createWebviewPanel', () => panel);
+  t.mock.method(host.workspace, 'getConfiguration', () => ({
+    get: (key: string, fallback?: unknown) => key === 'baseUrl' ? 'https://model.example.test' : key === 'noBearerAuth' ? true : fallback,
+    update: async () => {},
+  }));
+  let receive!: (message: Data) => void;
+  const states: Data[] = [];
+  t.mock.method(panel.webview, 'onDidReceiveMessage', (listener: typeof receive) => { receive = listener; return host.resource(); });
+  t.mock.method(panel.webview, 'postMessage', async (message: Data) => { states.push(message); return true; });
+  const next = async (predicate: (message: Data) => boolean, since: number) => {
+    await t.waitFor(() => assert.ok(states.slice(since).some(predicate), JSON.stringify(states.slice(since))), { timeout: 3000, interval: 5 });
+    return states.slice(since).find(predicate)!;
+  };
+  return { receive: (message: Data) => receive(message), states, next };
+}
+
+test('imports identify each trace by its selected file, retain metadata and reset the agent filter', async t => {
+  const { context, storage, state } = await profile(t);
+  const reader = dashboard(t);
+  const files = ['external.jsonl', 'trace.jsonl'].map(name => path.join(storage, name));
+  for (const [i, file] of files.entries()) await fs.writeFile(file, lines([{ event: 'model', turn: 1, text: 'proof ' + i }]));
+  let picked: string | undefined;
+  t.mock.method(host.window, 'showOpenDialog', async () => picked ? [uri(picked)] : undefined);
+  const history = () => state.get('runs') as { id: string; title?: string }[];
+  async function open(file: string, text: string) {
+    const since = reader.states.length;
+    picked = file;
+    await command('openTrace');
+    return reader.next(m => m.type === 'state' && m.turns?.some((turn: Data) => turn.model?.data.text === text), since);
+  }
+  activate(context);
+  await command('openTrace');
+  assert.equal(state.has('runs'), false);
+  const first = await open(files[0], 'proof 0');
+  t.mock.method(host.window, 'showInputBox', async () => 'Saved theorem');
+  reader.receive({ type: 'renameRun', id: first.selected });
+  await t.waitFor(() => assert.ok(history().some(r => r.title === 'Saved theorem')));
+  const since = reader.states.length;
+  reader.receive({ type: 'filter', agent: 'another proof' });
+  await reader.next(m => m.filter === 'another proof', since);
+  const second = await open(files[1], 'proof 1');
+  assert.notEqual(second.selected, first.selected);
+  assert.equal(second.filter, 'all');
+  assert.equal(second.run.imported, true);
+  assert.equal(second.run.reviewable, false);
+  await deactivate();
+  activate(context);
+  const reopened = await open(files[0], 'proof 0');
+  assert.equal(reopened.selected, first.selected);
+  assert.equal(reopened.run.title, 'Saved theorem');
+  assert.equal(history().length, 2);
+});
+
+test('findings read a saved trace on cold activation and replace older diagnostics for each proof file', async t => {
+  const { context, storage, state } = await profile(t);
+  const directory = path.join(storage, 'runs', randomUUID()), root = path.join(storage, 'project');
+  await fs.mkdir(directory, { recursive: true });
+  const result = (file: string, messages: [number, number | string, string][]) => ({
+    event: 'tool', name: 'lean_sync', arguments: JSON.stringify({ path: file }),
+    output: JSON.stringify({ path: '/work/' + file, readiness: { blocking_diagnostics: messages.map(([line, severity, message]) =>
+      ({ range: { start: { line } }, severity, message })) } }),
+  });
+  await fs.writeFile(path.join(directory, 'trace.jsonl'), lines([
+    result('Proof.lean', [[0, 1, 'old verdict']]), result('Other.lean', [[1, 'error', 'different project']]),
+    result('Proof.lean', [[3, 'error', 'proof incomplete'], [6, 'warning', 'declaration warning']]),
+  ]));
+  const run = { id: path.basename(directory), directory, root, files: ['Proof.lean'], workflow: 'autoprove', status: 'unfinished', started: 1 };
+  state.set('runs', [run]);
+  const collection = host.languages.createDiagnosticCollection();
+  const set = t.mock.method(collection, 'set'), clear = t.mock.method(collection, 'clear');
+  t.mock.method(host.languages, 'createDiagnosticCollection', () => collection);
+  const focus = t.mock.method(host.commands, 'executeCommand');
+  activate(context);
+  await command('showFindings');
+  assert.equal(set.mock.callCount(), 1);
+  const [document, diagnostics] = set.mock.calls[0].arguments;
+  assert.equal(document.fsPath, path.join(root, 'Proof.lean'));
+  assert.deepEqual(diagnostics.map(d => [d.range.start, d.severity, d.source, d.message]), [
+    [3, host.DiagnosticSeverity.Error, 'Eureka candidate', 'Candidate: proof incomplete'],
+    [6, host.DiagnosticSeverity.Warning, 'Eureka candidate', 'Candidate: declaration warning'],
+  ]);
+  assert.deepEqual(focus.mock.calls.at(-1)!.arguments, ['workbench.actions.view.problems']);
+  await fs.appendFile(path.join(directory, 'trace.jsonl'), lines([result('Proof.lean', [])]));
+  await command('showFindings');
+  assert.deepEqual(set.mock.calls.at(-1)!.arguments[1], []);
+  assert.equal(clear.mock.callCount(), 2);
+});
+
+test('saved model artifacts open as read-only virtual documents and keep the original trace available', async t => {
+  const { context, storage } = await profile(t);
+  const reader = dashboard(t);
+  const trace = path.join(storage, 'session.jsonl'), request = path.join(storage, 'request.json'), response = path.join(storage, 'response.json');
+  const model = { event: 'model', turn: 1, attempt: 'lead', text: 'answer', request, response };
+  await fs.writeFile(trace, lines([model, { event: 'model', turn: 2, text: 'no artifacts' }]));
+  await fs.writeFile(request, JSON.stringify({ model: 'fixture' }));
+  await fs.writeFile(response, JSON.stringify({ items: [{ type: 'reasoning', summary: [{ text: 'Use the lemma.' }] }] }));
+  await fs.writeFile(path.join(storage, 'run.log'), 'proof log');
+  t.mock.method(host.window, 'showOpenDialog', async () => [uri(trace)]);
+  let content!: (file: ReturnType<typeof uri>) => string;
+  let closed!: (doc: { uri: ReturnType<typeof uri> }) => void;
+  t.mock.method(host.workspace, 'registerTextDocumentContentProvider', (...[scheme, provider]: Parameters<typeof host.workspace.registerTextDocumentContentProvider>) => {
+    assert.equal(scheme, 'eureka-record'); content = provider.provideTextDocumentContent; return host.resource();
+  });
+  t.mock.method(host.workspace, 'onDidCloseTextDocument', (listener: typeof closed) => { closed = listener; return host.resource(); });
+  t.mock.method(host.workspace, 'openTextDocument', async (file: ReturnType<typeof uri>) => ({ uri: file }));
+  const language = t.mock.method(host.languages, 'setTextDocumentLanguage');
+  const show = t.mock.method(host.window, 'showTextDocument');
+  activate(context);
+  await command('openTrace');
+  await reader.next(m => m.type === 'state' && m.events === 2, 0);
+  async function open(message: Data) {
+    const count = show.mock.callCount();
+    reader.receive(message);
+    await t.waitFor(() => assert.equal(show.mock.callCount(), count + 1));
+    return show.mock.calls.at(-1)!.arguments[0];
+  }
+  const record = await open({ type: 'record', seq: 1 });
+  assert.equal(record.scheme, 'eureka-record');
+  assert.deepEqual(JSON.parse(content(record)), { ts_ms: 1, ...model });
+  assert.equal(language.mock.calls.at(-1)!.arguments[1], 'json');
+  closed({ uri: record });
+  assert.equal(content(record), '');
+  const prompt = await open({ type: 'reasoning', request: true, seq: 1 });
+  assert.equal(content(prompt), await fs.readFile(request, 'utf8'));
+  const thought = await open({ type: 'reasoning', seq: 1 });
+  assert.equal(content(thought), 'Use the lemma.');
+  assert.equal(language.mock.calls.at(-1)!.arguments[1], 'plaintext');
+  await fs.writeFile(response, '{"items":[]}');
+  assert.match(content(await open({ type: 'reasoning', seq: 1 })), /no provider-visible reasoning/);
+  const since = reader.states.length;
+  reader.receive({ type: 'reasoning', seq: 2 });
+  assert.match((await reader.next(m => m.type === 'error', since)).message, /no saved model artifact/);
+  assert.equal((await open({ type: 'raw' })).fsPath, trace);
+  assert.equal(await fs.realpath((await open({ type: 'log' })).fsPath), await fs.realpath(path.join(storage, 'run.log')));
+});
+
+test('simultaneous readers observe the same completed read of the native trace', async t => {
+  const { TraceReader } = await import('../src/trace');
+  const { storage } = await profile(t);
+  const pathname = path.join(storage, 'proof.jsonl');
+  await fs.writeFile(pathname, lines([{ event: 'attempt_end', status: 'verified' }]));
+  const reader = new TraceReader(pathname);
+  const observe = async () => { await reader.read(); return reader.agents.get('lead')?.status; };
+  assert.deepEqual(await Promise.all([observe(), observe(), observe()]), ['verified', 'verified', 'verified']);
+  assert.equal(reader.seq, 1);
+});

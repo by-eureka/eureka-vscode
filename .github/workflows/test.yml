@@ -36,7 +36,7 @@ jobs:
       - name: Require full line and function coverage for Docker setup
         run: npx --no-install c8 check-coverage --per-file --lines 100 --functions 100 --include=src/docker.ts --include=dist/src/docker.js
       - name: Check extension activation and command coverage
-        run: npx --no-install c8 check-coverage --lines 79 --per-file --include=src/extension.ts --include=dist/src/extension.js
+        run: npx --no-install c8 check-coverage --lines 83 --per-file --include=src/extension.ts --include=dist/src/extension.js
       - name: Upload TypeScript and dashboard unit coverage
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

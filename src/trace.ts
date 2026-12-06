@@ -103,7 +103,7 @@ export class TraceReader {
   usage = emptyUsage();
   parents = new Map<string, string>();
   error: string | undefined;
-  private reading = false;
+  private reading?: Promise<void>;
   private skipping = false;
   constructor(readonly file: string) {}
   private reset(identity: string) {
@@ -142,9 +142,11 @@ export class TraceReader {
       case 'attempt_end': agent.status = String(raw.status ?? raw.verdict ?? 'finished').slice(0, 128); agent.phase = agent.status; agent.candidate = typeof raw.candidate === 'string' ? raw.candidate.slice(0, 4096) : undefined; agent.note = typeof raw.note === 'string' ? raw.note.slice(0, 6000) : undefined; break;
     }
   }
-  async read(): Promise<void> {
-    if (this.reading) return;
-    this.reading = true;
+  read(): Promise<void> {
+    this.reading ??= this.readChunk().finally(() => { this.reading = undefined; });
+    return this.reading;
+  }
+  private async readChunk(): Promise<void> {
     let handle;
     try {
       handle = await fs.open(this.file, 'r');
@@ -177,7 +179,7 @@ export class TraceReader {
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') this.error = String(error);
-    } finally { await handle?.close(); this.reading = false; }
+    } finally { await handle?.close(); }
   }
   get visibleEvents(): TraceEvent[] { return this.historyActive ? this.historyEvents : this.events; }
   get hasEarlier(): boolean { return (this.historyCursor ?? this.events[0]?.offset ?? 0) > 0; }
