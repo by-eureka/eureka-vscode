@@ -1,5 +1,6 @@
 import { spawn, ChildProcess } from 'node:child_process';
 import { openSync, closeSync } from 'node:fs';
+import { lstat, opendir } from 'node:fs/promises';
 import * as path from 'node:path';
 import { controllerArguments, dockerExecutable, DockerRuntime } from './docker';
 import { buildInvocation, controllerEnv } from './invocation';
@@ -27,6 +28,22 @@ export function launchController(invocation: ReturnType<typeof buildInvocation>,
     child.stdin!.on('error', () => {});
     return child;
   } finally { closeSync(log); }
+}
+
+/** Older controllers also returned 2 for argument errors. Those exits leave the new store empty and create no trace. */
+export async function rejectedBeforeRun(directory: string): Promise<boolean> {
+  try {
+    await lstat(path.join(directory, 'trace.jsonl'));
+    return false;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false;
+  }
+  try {
+    const store = await opendir(path.join(directory, 'store'));
+    try { return await store.read() === null; } finally { await store.close(); }
+  } catch {
+    return false;
+  }
 }
 
 export function stopController(child: ChildProcess) {

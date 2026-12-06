@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { execFile, ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
 import { buildInvocation, controllerEnv, endpoint, keyId, RunSettings } from './invocation';
-import { launchController, stopController } from './controller';
+import { launchController, rejectedBeforeRun, stopController } from './controller';
 import { CandidateReceipt, candidateReceipt, checkCandidateReceipt, reviewDocumentName, sourceHash } from './candidate';
 import { containedFile, inside, readArtifact, sourceTarget } from './paths';
 import { exists, leanFiles, projectSpec, ProjectSpec, snapshotProject } from './project';
@@ -617,8 +617,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
       child.once('error', e => { run.status = 'failed'; this.log(`Could not start run ${id}: ${e.message}`); });
       child.once('close', code => {
         this.processes.delete(id); run.exitCode = code;
-        run.status = run.status === 'stopping' ? 'stopped' : code === 0 ? 'completed' : code === 2 ? 'unfinished' : 'failed';
-        void this.captureCompletedRun(run).catch(e => this.log(`Could not capture run integrity receipts: ${String(e)}`));
+        void this.captureCompletedRun(run, code).catch(e => this.log(`Could not capture run integrity receipts: ${String(e)}`));
         if (!this.disposed && !this.sidebar?.visible && !this.panel?.visible) void vscode.window.showInformationMessage(`Eureka: ${run.status}`, 'Review changes').then(action => { if (action) { this.selected = run.id; void this.guard(() => this.openReview()); } });
       });
       await this.saveRuns();
@@ -757,7 +756,10 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
   private async showText(name: string, text: string, language: string) {
     await vscode.window.showTextDocument(await this.virtualDocument(name, text, language), { preview: true });
   }
-  private async captureCompletedRun(run: Run) {
+  private async captureCompletedRun(run: Run, code: number | null) {
+    if (run.status === 'stopping') run.status = 'stopped';
+    else if (code === 2) run.status = await rejectedBeforeRun(run.directory) ? 'failed' : 'unfinished';
+    else run.status = code === 0 ? 'completed' : 'failed';
     await this.saveRuns();
     const reader = this.reader(run); await reader.read();
     await this.captureReceipts(run, true); await this.refresh();

@@ -34,7 +34,7 @@ jobs:
       - name: Require full line coverage for the trace reader and dashboard
         run: npx --no-install c8 check-coverage --lines 100 --per-file --include=media/dashboard.js --include=src/trace.ts --include=dist/src/trace.js
       - name: Check extension activation and command coverage
-        run: npx --no-install c8 check-coverage --lines 74 --per-file --include=src/extension.ts --include=dist/src/extension.js
+        run: npx --no-install c8 check-coverage --lines 79 --per-file --include=src/extension.ts --include=dist/src/extension.js
       - name: Upload TypeScript and dashboard unit coverage
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -115,6 +115,11 @@ jobs:
           npm ci
           npm run compile
           node test/docker-runtime.cjs
+          container=$(docker create "$IMAGE")
+          trap 'docker rm "$container" >/dev/null' EXIT
+          export EUREKA_TEST_CLI="$RUNNER_TEMP/bundled-harness"
+          docker cp "$container:/opt/eureka/harness/target/debug/harness" "$EUREKA_TEST_CLI"
+          node --test --test-name-pattern 'real controller argument rejection' dist/test/run-commands.test.js
           npm run package -- linux
           EUREKA_PROOF_IMAGE="$IMAGE" EUREKA_INSTALL_EXTENSION="$PWD/eureka-lean-0.1.0-linux-x64.vsix" xvfb-run -a node scripts/test-host.cjs
   regression:
