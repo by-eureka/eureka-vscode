@@ -7,6 +7,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
+import type { Page } from 'playwright-core';
 
 async function managedSetup(expectedDigest: string) {
   const extension = vscode.extensions.getExtension('by-eureka.eureka-lean')!;
@@ -41,14 +42,18 @@ interface ProofEdit { file: string; before: string; after: string }
 
 async function launchInNewRun(launch: () => Thenable<unknown>) {
   const runs = path.join(process.env.EUREKA_SMOKE_PROFILE!, 'User/globalStorage/by-eureka.eureka-lean/runs');
-  const prior = new Set(await fs.readdir(runs).catch((error: NodeJS.ErrnoException) => {
+  const list = () => fs.readdir(runs).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return [];
     throw error;
-  }));
+  });
+  const prior = new Set(await list());
   await launch();
-  const id = (await fs.readdir(runs)).find(value => !prior.has(value));
-  assert.ok(id, 'Controller created a new run');
-  return path.join(runs, id);
+  for (let i = 0; i < 150; i++) {
+    const id = (await list()).find(value => !prior.has(value));
+    if (id && await fs.stat(path.join(runs, id, 'run.json')).catch(() => undefined)) return path.join(runs, id);
+    await delay(100);
+  }
+  throw new Error('Controller did not create a new run');
 }
 
 async function proveAndReview(root: string, edits: ProofEdit[], launch: () => Thenable<unknown>) {
@@ -93,9 +98,10 @@ async function proveAndReview(root: string, edits: ProofEdit[], launch: () => Th
   await vscode.commands.executeCommand('eureka.undoReviewedChanges');
   await checkWorkspace('before');
   console.log('PASS verified, applied and restored ' + edits.map(edit => edit.file).join(', '));
+  return run;
 }
 
-async function chooseWorkflowFor(launch: () => Thenable<unknown>, whileChoosing?: () => void) {
+async function withWorkbench(action: (page: Page) => Promise<void>) {
   const { chromium } = await import('playwright-core');
   const portFile = path.join(process.env.EUREKA_SMOKE_PROFILE!, 'DevToolsActivePort');
   const [port] = (await fs.readFile(portFile, 'utf8')).split('\n');
@@ -105,6 +111,12 @@ async function chooseWorkflowFor(launch: () => Thenable<unknown>, whileChoosing?
     const page = browser.contexts().flatMap(context => context.pages()).find(page => page.url().includes('workbench.html'));
     assert.ok(page, 'Find the isolated VS Code workbench');
     page.setDefaultTimeout(15000);
+    await action(page);
+  } finally { await browser.close(); }
+}
+
+async function chooseWorkflowFor(launch: () => Thenable<unknown>, whileChoosing?: () => void) {
+  await withWorkbench(async page => {
     const widget = page.locator('.quick-input-widget:visible');
     async function chooseWorkflow() {
       await widget.getByText('Eureka: choose a workflow', { exact: true }).waitFor();
@@ -114,7 +126,33 @@ async function chooseWorkflowFor(launch: () => Thenable<unknown>, whileChoosing?
       await widget.locator('input:visible').press('Enter');
     }
     await Promise.all([launch(), chooseWorkflow()]);
-  } finally { await browser.close(); }
+  });
+}
+
+async function continueFromResult() {
+  await vscode.commands.executeCommand('eureka.openDashboard');
+  // Attach the browser driver before VS Code creates the isolated webview frame.
+  await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+  await withWorkbench(async page => {
+    await vscode.commands.executeCommand('eureka.openDashboard');
+    for (let i = 0; i < 150; i++) {
+      for (const frame of page.frames()) {
+        const task = frame.locator('body[data-layout="editor"] button[data-tab="task"]');
+        if (!await task.isVisible()) continue;
+        await task.click();
+        await frame.getByLabel('Continue from this result').check();
+        await frame.getByLabel('Task instructions').fill('Submit the saved proof without changing either file.');
+        await frame.getByRole('button', { name: 'Send task', exact: true }).click();
+        return;
+      }
+      await delay(100);
+    }
+    const frames = await Promise.all(page.frames().map(frame => frame.evaluate(() => ({
+      url: location.protocol, title: document.title, layout: document.body?.dataset.layout,
+      tabs: document.querySelectorAll('button[data-tab]').length, frames: document.querySelectorAll('iframe').length,
+    }))));
+    throw new Error('The installed dashboard did not show its Task tab: ' + JSON.stringify(frames));
+  });
 }
 
 async function twoModuleProject(workspace: string, original: ProofEdit) {
@@ -144,7 +182,7 @@ export async function installedProof(workspace: string, image: string) {
   let edits = [single];
   let requests = 0;
   const userMessages: string[] = [];
-  let modelStep: 'prove' | 'diagnose' | 'wait' = 'prove';
+  let modelStep: 'prove' | 'submitSeed' | 'diagnose' | 'wait' = 'prove';
   const diagnosticName = 'missingLemmaForEurekaTrace';
   const server = http.createServer(async (req, res) => {
     if (req.url !== '/responses' || req.method !== 'POST') { res.writeHead(404).end(); return; }
@@ -161,6 +199,8 @@ export async function installedProof(workspace: string, image: string) {
       calls = [call('write_file', { path: helper.file, content: helper.before + '\nexample : True := ' + diagnosticName + '\n' }),
         call('lean_update', { path: helper.file }), call('lean_sync', { path: helper.file })];
       modelStep = 'wait';
+    } else if (modelStep === 'submitSeed') {
+      calls = [call('submit', {})];
     } else {
       calls = [...edits.map((edit, index) => call('write_file', { path: edit.file, content: edit.after }, index)), call('submit', {})];
     }
@@ -197,9 +237,16 @@ export async function installedProof(workspace: string, image: string) {
       const priorRequests = requests;
       const files = edits.map(edit => vscode.Uri.file(path.join(project.root, edit.file)));
       await vscode.window.showTextDocument(vscode.Uri.file(original));
-      await proveAndReview(project.root, edits, () => chooseWorkflowFor(() =>
+      const parent = await proveAndReview(project.root, edits, () => chooseWorkflowFor(() =>
         vscode.commands.executeCommand('eureka.runFolder', vscode.Uri.file(path.join(project.root, 'Proofs')))));
       assert.ok(requests > priorRequests, 'Two-module proof reached the model fixture');
+
+      modelStep = 'submitSeed';
+      const followup = await proveAndReview(project.root, edits, continueFromResult);
+      const history = JSON.parse(await fs.readFile(path.join(followup, 'run.json'), 'utf8'));
+      assert.equal(history.parentRun, path.basename(parent));
+      for (const edit of edits) assert.equal(await fs.readFile(path.join(followup, 'seed', edit.file), 'utf8'), edit.after);
+      console.log('PASS The installed dashboard continued from both saved modules and Lean verified them without a model edit');
 
       modelStep = 'diagnose';
       const beforeStop = requests;
