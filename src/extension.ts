@@ -44,7 +44,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
   private selected?: string;
   private timer: NodeJS.Timeout;
   private refreshing = false;
-  private output = vscode.window.createOutputChannel('Eureka');
+  private output?: vscode.OutputChannel;
   private virtual = new Map<string, string>();
   private subscriptions: vscode.Disposable[] = [];
   private disposed = false;
@@ -114,6 +114,11 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     register('setup', () => this.setup());
     this.timer = setInterval(() => { void this.guard(() => this.refresh()); }, 1500);
   }
+  private log(message: string) {
+    if (this.disposed) return;
+    this.output ??= vscode.window.createOutputChannel('Eureka');
+    this.output.appendLine(message);
+  }
   private async guard(fn: () => unknown) {
     try { await this.historyReady; await fn(); } catch (e) {
       const error = e instanceof Error ? e.message : String(e);
@@ -164,7 +169,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
         this.selected ??= this.runs[0]?.id;
         await this.saveRuns();
       }
-    } catch (e) { this.output.appendLine(`Could not recover older runs: ${String(e)}`); }
+    } catch (e) { this.log(`Could not recover older runs: ${String(e)}`); }
   }
   private async selectRun(id: string) {
     if (!this.runs.some(r => r.id === id)) throw new Error('This run is no longer in history.');
@@ -561,14 +566,14 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
       this.processes.set(id, child); this.ownedRuns.add(id);
       child.once('spawn', () => {
         run.status = 'running'; run.controllerPid = child.pid;
-        if (child.pid) void fs.writeFile(path.join(directory, 'pid'), String(child.pid) + '\n', { mode: 0o600 }).catch(e => this.output.appendLine(`Could not save controller PID: ${String(e)}`));
+        if (child.pid) void fs.writeFile(path.join(directory, 'pid'), String(child.pid) + '\n', { mode: 0o600 }).catch(e => this.log(`Could not save controller PID: ${String(e)}`));
         void this.saveRuns(); void this.refresh();
       });
-      child.once('error', e => { run.status = 'failed'; this.output.appendLine(`Could not start run ${id}: ${e.message}`); });
+      child.once('error', e => { run.status = 'failed'; this.log(`Could not start run ${id}: ${e.message}`); });
       child.once('close', code => {
         this.processes.delete(id); run.exitCode = code;
         run.status = run.status === 'stopping' ? 'stopped' : code === 0 ? 'completed' : code === 2 ? 'unfinished' : 'failed';
-        void this.captureCompletedRun(run).catch(e => this.output.appendLine(`Could not capture run integrity receipts: ${String(e)}`));
+        void this.captureCompletedRun(run).catch(e => this.log(`Could not capture run integrity receipts: ${String(e)}`));
         if (!this.disposed && !this.sidebar?.visible && !this.panel?.visible) void vscode.window.showInformationMessage(`Eureka: ${run.status}`, 'Review changes').then(action => { if (action) { this.selected = run.id; void this.guard(() => this.openReview()); } });
       });
       await this.saveRuns();
@@ -977,16 +982,31 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
   }
   async shutdown() {
     await this.historyReady;
-    this.disposed = true; clearInterval(this.timer);
-    const active = [...this.processes.values()];
-    for (const [id, child] of this.processes) {
-      const run = this.runs.find(r => r.id === id); if (run) run.status = 'stopping';
-      stopController(child);
+    this.dispose();
+    if (this.processes.size) {
+      const stopped = [...this.processes].map(([id, child]) => {
+        const closed = new Promise<void>(resolve => child.once('close', () => resolve()));
+        const run = this.runs.find(r => r.id === id);
+        if (run) run.status = 'stopping';
+        stopController(child);
+        return closed;
+      });
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        const timeout = new Promise<void>(resolve => { timer = setTimeout(resolve, 8000); });
+        await Promise.race([Promise.all(stopped), timeout]);
+      } finally { clearTimeout(timer); }
     }
-    await Promise.race([Promise.all(active.map(child => new Promise<void>(resolve => child.once('close', () => resolve())))), new Promise<void>(resolve => setTimeout(resolve, 8000))]);
-    await this.saveRuns(); this.dispose();
+    await this.saveRuns();
   }
-  dispose() { clearInterval(this.timer); this.panel?.dispose(); for (const d of this.subscriptions) d.dispose(); this.output.dispose(); }
+  dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    clearInterval(this.timer);
+    this.panel?.dispose();
+    for (const item of this.subscriptions) item.dispose();
+    this.output?.dispose();
+  }
 }
 let instance: Eureka | undefined;
 export function activate(context: vscode.ExtensionContext) { instance = new Eureka(context); context.subscriptions.push(instance); }
