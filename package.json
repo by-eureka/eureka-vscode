@@ -434,18 +434,20 @@
     "check-package": "vsce ls",
     "test:host": "npm run compile && node scripts/test-host.cjs",
     "test:lean-host": "npm run compile && node scripts/test-lean-host.cjs",
-    "test:coverage": "npm run compile && c8 node --test dist/test/*.test.js"
+    "test:coverage": "npm run compile && c8 node --test dist/test/*.test.js",
+    "check:current-api": "tsc --project tsconfig.current-api.json"
   },
   "devDependencies": {
     "@types/jsdom": "^30.0.0",
-    "@types/node": "^22.0.0",
+    "@types/node": "^26.6.11",
     "@types/vscode": "~1.95.0",
     "@vscode/test-electron": "^3.1.0",
     "@vscode/vsce": "^3.0.0",
     "c8": "12.0.0",
     "jsdom": "^29.1.1",
     "playwright-core": "1.65.2",
-    "typescript": "^5.7.0"
+    "typescript": "^7.0.2",
+    "vscode-types-current": "npm:@types/vscode@~1.146.0"
   },
   "dependencies": {
     "diff": "^9.0.0"

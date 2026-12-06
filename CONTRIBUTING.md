@@ -17,6 +17,7 @@ The build produces platform VSIX files, `SHA256SUMS` and `build-info.json`. For 
 | Change to test | Check |
 | --- | --- |
 | Trace parsing, project snapshots, settings or dashboard behavior | `npm test` compiles the extension and runs the automated tests. |
+| VS Code API or toolchain updates | `npm run compile` checks the minimum supported API. `npm run check:current-api` checks the same source against the newer declarations pinned in the lockfile. CI installs the generated VSIX on both the minimum and stable editors. |
 | Editor commands, review, save or Undo | `npm run test:host` launches an isolated VS Code profile. On headless Linux use `xvfb-run -a npm run test:host`. Set `EUREKA_VSCODE_EXECUTABLE` to reuse a downloaded executable. |
 | Installed VSIX or controller lifecycle | [CI jobs](.github/workflows/test.yml) install the built packages on the minimum and current VS Code, run controller regressions, and exercise the Docker proof, review and cancellation paths with a scripted model. |
 | Integration with the Lean editor | [Lean host test](scripts/test-lean-host.cjs) uses a prepared Lake project, real Lean extension and a declaration fixture. Run `npm run test:lean-host`. |
