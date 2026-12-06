@@ -11,12 +11,17 @@ import { reviewState, workbenchState } from './fixtures';
 const dashboardPath = path.resolve(__dirname, '../../media/dashboard.js');
 const dashboardScript = new Script(fs.readFileSync(dashboardPath, 'utf8'), { filename: pathToFileURL(dashboardPath).href });
 
-function harness(tab = 'trace') {
+function harness(tab = 'trace', initialState: Record<string, string> = {}) {
   const dom = new JSDOM(`<body data-layout="editor" data-initial-tab="${tab}"><div id="app"></div></body>`, { runScripts: 'outside-only' });
   const messages: any[] = [];
-  (dom.window as any).acquireVsCodeApi = () => ({ postMessage: (m: unknown) => messages.push(m), setState() {} });
+  let savedState = structuredClone(initialState);
+  (dom.window as any).acquireVsCodeApi = () => ({
+    postMessage: (m: unknown) => messages.push(m),
+    getState: () => structuredClone(savedState),
+    setState: (state: Record<string, string>) => { savedState = structuredClone(state); },
+  });
   dashboardScript.runInContext(dom.getInternalVMContext());
-  return { dom, messages, post: (data: any) => dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data: structuredClone(data) })) };
+  return { dom, messages, saved: () => savedState, post: (data: any) => dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data: structuredClone(data) })) };
 }
 test('a running task shows recent activity, streams progress and keeps the draft when stopped', t => {
   const { dom, messages, post } = harness('task');
@@ -486,4 +491,68 @@ test('review displays exact clipped counts and offers the full comparison when c
   doc.getElementById('full-comparison')!.click();
   assert.equal(messages.at(-1).type, 'openComparison');
   assert.equal(messages.at(-1).reviewId, state.review.id);
+});
+
+test('keyboard submission respects composition and sends one task until the host releases it', t => {
+  const { dom, messages, post } = harness('task');
+  t.after(() => dom.window.close());
+  const state = workbenchState(1);
+  state.selected = null;
+  delete state.run;
+  post(state);
+  const doc = dom.window.document;
+  const prompt = doc.querySelector<HTMLTextAreaElement>('#prompt')!;
+  prompt.value = '  Finish the induction  ';
+  prompt.dispatchEvent(new dom.window.Event('input'));
+  const enter = (options: KeyboardEventInit = {}) =>
+    prompt.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', cancelable: true, ...options }));
+  assert.equal(enter({ isComposing: true }), true);
+  assert.equal(enter({ shiftKey: true }), true);
+  assert.equal(messages.filter(m => m.type === 'startTask').length, 0);
+  assert.equal(enter(), false);
+  enter();
+  assert.deepEqual(messages.filter(m => m.type === 'startTask').map(m => m.prompt), ['Finish the induction']);
+  post({ type: 'scopeMismatch', message: 'Open the configured proof file.' });
+  assert.equal(doc.getElementById('error-text')!.textContent, 'Open the configured proof file.');
+  doc.getElementById('error-open-proof')!.click();
+  assert.equal(messages.at(-1).command, 'openProofFile');
+  assert.equal(doc.getElementById('error-banner')!.hidden, true);
+  assert.equal(prompt.value, '  Finish the induction  ');
+  enter();
+  assert.equal(messages.filter(m => m.type === 'startTask').length, 2);
+});
+
+test('reopening a dashboard restores the task draft, workflow and scope without starting it', t => {
+  const first = harness('task');
+  t.after(() => first.dom.window.close());
+  const state = workbenchState(1);
+  state.selected = null;
+  delete state.run;
+  first.post(state);
+  const doc = first.dom.window.document;
+  const prompt = doc.querySelector<HTMLTextAreaElement>('#prompt')!;
+  prompt.value = 'Explain these lines';
+  prompt.dispatchEvent(new first.dom.window.Event('input'));
+  for (const [id, value] of [['workflow', 'learn'], ['scope', 'selection']]) {
+    const select = doc.querySelector<HTMLSelectElement>('#' + id)!;
+    select.value = value;
+    select.dispatchEvent(new first.dom.window.Event('change'));
+  }
+  const next = harness('home', first.saved());
+  t.after(() => next.dom.window.close());
+  next.post(state);
+  const restored = next.dom.window.document;
+  assert.equal(restored.getElementById('task-view')!.hidden, false);
+  assert.equal(restored.querySelector<HTMLTextAreaElement>('#prompt')!.value, 'Explain these lines');
+  assert.equal(restored.querySelector<HTMLSelectElement>('#workflow')!.value, 'learn');
+  assert.equal(restored.querySelector<HTMLSelectElement>('#scope')!.value, 'selection');
+  assert.equal(next.messages.some(m => m.type === 'startTask'), false);
+  for (const [runtimeReady, connected, command] of [[false, false, 'setup'], [true, false, 'configureModel']] as const) {
+    Object.assign(state.context, { runtimeReady, connected });
+    next.post(state);
+    restored.querySelector<HTMLButtonElement>('#send-task')!.click();
+    assert.equal(next.messages.at(-1).command, command);
+    assert.equal(restored.querySelector<HTMLTextAreaElement>('#prompt')!.value, 'Explain these lines');
+  }
+  assert.equal(next.messages.some(m => m.type === 'startTask'), false);
 });
