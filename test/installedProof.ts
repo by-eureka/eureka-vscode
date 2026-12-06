@@ -95,7 +95,7 @@ async function proveAndReview(root: string, edits: ProofEdit[], launch: () => Th
   console.log('PASS verified, applied and restored ' + edits.map(edit => edit.file).join(', '));
 }
 
-async function runFiles(uris: vscode.Uri[]) {
+async function chooseWorkflowFor(launch: () => Thenable<unknown>, whileChoosing?: () => void) {
   const { chromium } = await import('playwright-core');
   const portFile = path.join(process.env.EUREKA_SMOKE_PROFILE!, 'DevToolsActivePort');
   const [port] = (await fs.readFile(portFile, 'utf8')).split('\n');
@@ -106,14 +106,14 @@ async function runFiles(uris: vscode.Uri[]) {
     assert.ok(page, 'Find the isolated VS Code workbench');
     page.setDefaultTimeout(15000);
     const widget = page.locator('.quick-input-widget:visible');
-    await vscode.window.showTextDocument(uris[0]);
     async function chooseWorkflow() {
       await widget.getByText('Eureka: choose a workflow', { exact: true }).waitFor();
+      whileChoosing?.();
       await widget.getByText('autoprove', { exact: true }).click();
       await widget.getByText('Eureka: autoprove', { exact: true }).waitFor();
       await widget.locator('input:visible').press('Enter');
     }
-    await Promise.all([vscode.commands.executeCommand('eureka.runFiles', uris[0], uris), chooseWorkflow()]);
+    await Promise.all([launch(), chooseWorkflow()]);
   } finally { await browser.close(); }
 }
 
@@ -143,11 +143,15 @@ export async function installedProof(workspace: string, image: string) {
   const single = { file, before, after: proof };
   let edits = [single];
   let requests = 0;
+  const userMessages: string[] = [];
   let modelStep: 'prove' | 'diagnose' | 'wait' = 'prove';
   const diagnosticName = 'missingLemmaForEurekaTrace';
-  const server = http.createServer((req, res) => {
+  const server = http.createServer(async (req, res) => {
     if (req.url !== '/responses' || req.method !== 'POST') { res.writeHead(404).end(); return; }
-    req.resume();
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString()) as { input: { role?: string; content?: { text?: string }[] }[] };
+    userMessages.push(body.input.filter(item => item.role === 'user').flatMap(item => item.content ?? []).map(part => part.text).join('\n'));
     const call = (name: string, args: object, index = 0) => ({ type: 'function_call', call_id: `call-${requests}-${name}-${index}`, name, arguments: JSON.stringify(args) });
     requests++;
     if (modelStep === 'wait') return;
@@ -173,19 +177,33 @@ export async function installedProof(workspace: string, image: string) {
     }
     if (process.env.EUREKA_VERIFY_MANAGED_SETUP) await managedSetup(image);
     await proveAndReview(workspace, edits, () => vscode.commands.executeCommand('eureka.runAtSelection',
-      vscode.Uri.file(original), new vscode.Range(0, 0, 1, 5), 'autoprove'));
+      vscode.Uri.file(original), new vscode.Range(0, 0, 2, 0), 'autoprove'));
     assert.ok(requests > 0, 'Single-file proof reached the model fixture');
     if (process.env.EUREKA_UPGRADE_PHASE !== 'seed') {
+      const firstTheorem = before.split('\n').slice(0, 2).join('\n') + '\n';
+      assert.ok(userMessages[0].includes(`Focus on this passage in ${file} (lines 1–2). The editable scope is the whole file; review the resulting diff.\n\n${firstTheorem}`),
+        'The controller sends the selected declaration and its inclusive lines in the model request');
+      const editor = await vscode.window.showTextDocument(vscode.Uri.file(original));
+      const secondTheorem = new vscode.Selection(3, 0, 4, 7);
+      editor.selection = secondTheorem;
+      const secondPassage = editor.document.getText(secondTheorem);
+      const nextRequest = requests;
+      await proveAndReview(workspace, edits, () => chooseWorkflowFor(() => vscode.commands.executeCommand('eureka.runSelection'),
+        () => { editor.selection = new vscode.Selection(0, 0, 0, 0); }));
+      assert.ok(userMessages[nextRequest].includes(`Focus on this passage in ${file} (lines 4–5). The editable scope is the whole file; review the resulting diff.\n\n${secondPassage}`));
+      console.log('PASS Moving the caret while choosing a workflow preserved the original passage in the controller request');
       const project = await twoModuleProject(workspace, single);
       edits = project.edits;
       const priorRequests = requests;
       const files = edits.map(edit => vscode.Uri.file(path.join(project.root, edit.file)));
-      await proveAndReview(project.root, edits, () => runFiles(files));
+      await vscode.window.showTextDocument(vscode.Uri.file(original));
+      await proveAndReview(project.root, edits, () => chooseWorkflowFor(() =>
+        vscode.commands.executeCommand('eureka.runFolder', vscode.Uri.file(path.join(project.root, 'Proofs')))));
       assert.ok(requests > priorRequests, 'Two-module proof reached the model fixture');
 
       modelStep = 'diagnose';
       const beforeStop = requests;
-      const run = await launchInNewRun(() => runFiles(files));
+      const run = await launchInNewRun(() => chooseWorkflowFor(() => vscode.commands.executeCommand('eureka.runFiles', files[0], files)));
       try {
         for (let i = 0; i < 480 && requests < beforeStop + 2; i++) await delay(250);
         assert.equal(requests, beforeStop + 2, 'The controller returned the Lean tool results to the waiting model');

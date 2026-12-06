@@ -274,3 +274,141 @@ test('disprove runs target the selected theorem and a cancelled choice never sta
   await fs.writeFile(path.join(x.records()[0].directory, 'trace.jsonl'), '');
   x.child.emit('close', 2); await x.waitForStatus(x.records()[0].directory, 'unfinished');
 });
+
+const span = (first: number, last: number, endColumn = 0) => ({
+  start: { line: first, character: 0 }, end: { line: last, character: endColumn }, isEmpty: first === last && endColumn === 0,
+});
+
+async function proofEditor(file: ReturnType<typeof host.Uri.file>) {
+  const source = await fs.readFile(file.fsPath, 'utf8');
+  const lines = source.split('\n');
+  const document = { uri: file, fileName: file.fsPath, version: 1, isClosed: false,
+    getText(range?: ReturnType<typeof span>) {
+      if (!range) return source;
+      const from = lines.slice(0, range.start.line).reduce((n, line) => n + line.length + 1, range.start.character);
+      const to = lines.slice(0, range.end.line).reduce((n, line) => n + line.length + 1, range.end.character);
+      return source.slice(from, to);
+    } };
+  return { document, selection: span(0, 2) };
+}
+
+test('selection scope keeps the original passage when the user moves the caret during a prompt', async t => {
+  const x = await setup(t), editor = await proofEditor(x.file);
+  t.mock.method(host.window, 'showTextDocument', async () => editor);
+  await command('openProofFile', x.root, 'Proofs/Solution.lean');
+  const focus = editor.document.getText(editor.selection);
+  x.input.mock.mockImplementationOnce(async () => { editor.selection = span(3, 4, 4); return 'Study this proof'; });
+  await command('runSelection');
+  assert.equal(x.launch.mock.callCount(), 1, errorMessage());
+  const [args, directory] = x.launch.mock.calls[0].arguments;
+  assert.ok(args && directory);
+  const prompt = args.args[args.args.indexOf('--prompt') + 1];
+  assert.match(prompt, /Proofs\/Solution\.lean \(lines 1–2\)/);
+  assert.ok(prompt.endsWith(focus));
+  const record = JSON.parse(await fs.readFile(path.join(directory, 'run.json'), 'utf8'));
+  assert.equal(record.prompt, prompt);
+  assert.deepEqual(record.files, ['Proofs/Solution.lean']);
+  x.child.emit('close', 0); await x.waitForStatus(directory, 'completed');
+});
+
+test('an empty selection or a selection whose document changed never starts a controller', async t => {
+  const x = await setup(t), editor = await proofEditor(x.file);
+  t.mock.method(host.window, 'showTextDocument', async () => editor);
+  await command('openProofFile', x.root, 'Proofs/Solution.lean');
+  editor.selection = span(3, 3);
+  await command('runSelection');
+  assert.match(errorMessage(), /Select the passage/);
+  assert.equal(x.preflight.mock.callCount(), 0, 'Reject an empty selection before checking the runtime');
+  editor.selection = span(0, 1, 3);
+  x.input.mock.mockImplementationOnce(async () => { editor.document.version++; return ''; });
+  await command('runSelection');
+  assert.match(errorMessage(), /changed.*select/i);
+  assert.equal(x.launch.mock.callCount(), 0);
+  assert.deepEqual(x.records(), []);
+});
+
+test('a changed on-disk source cannot be paired with an older editor selection', async t => {
+  const x = await setup(t), editor = await proofEditor(x.file);
+  t.mock.method(host.window, 'showTextDocument', async () => editor);
+  await command('openProofFile', x.root, 'Proofs/Solution.lean');
+  x.input.mock.mockImplementationOnce(async () => {
+    await fs.writeFile(x.file.fsPath, '-- edit from another process\n' + editor.document.getText());
+    return '';
+  });
+  await command('runSelection');
+  assert.match(errorMessage(), /changed.*select/i);
+  assert.equal(x.launch.mock.callCount(), 0);
+  assert.deepEqual(await fs.readdir(path.join(x.storage, 'runs')), []);
+});
+
+test('the picker opens the selected nested project and a folder run stages only targets beneath it', async t => {
+  const x = await setup(t), nested = path.join(x.root, 'exercises', 'nested');
+  await fs.mkdir(nested, { recursive: true });
+  await fs.cp('test/fixtures/core', nested, { recursive: true });
+  await fs.writeFile(path.join(nested, 'Other.lean'), 'example : True := trivial\n');
+  await fs.writeFile(path.join(nested, 'proof-files.json'), JSON.stringify(['Other.lean', 'Proofs/Solution.lean']));
+  const ignored = path.join(x.root, 'scratch');
+  await fs.mkdir(ignored); await fs.writeFile(path.join(ignored, 'config.json'), '{}');
+  const configs = [nested, ignored, x.root, nested].map(root => host.Uri.file(path.join(root, 'config.json')));
+  t.mock.method(host.workspace, 'findFiles', async () => configs);
+  const opened = t.mock.method(host.window, 'showTextDocument');
+  x.workflow.mock.mockImplementationOnce(async (choices: unknown) => {
+    const items = choices as {root: string; file: string; description: string}[];
+    assert.deepEqual(items.map(i => [i.root, i.file]), [[x.root, 'Proofs/Solution.lean'], [nested, 'Other.lean'], [nested, 'Proofs/Solution.lean']]);
+    assert.match(items[2].description, /^v4\./);
+    return items[2];
+  });
+  await command('openProofFile');
+  assert.equal(opened.mock.calls[0].arguments[0].fsPath, await fs.realpath(path.join(nested, 'Proofs/Solution.lean')));
+  x.workflow.mock.mockImplementationOnce(async () => undefined);
+  await command('openProofFile');
+  assert.equal(opened.mock.callCount(), 1);
+  await command('openProofFile', nested, 'missing.lean');
+  assert.match(errorMessage(), /no longer a configured proof target/);
+  await command('runFolder', host.Uri.file(ignored));
+  assert.match(errorMessage(), /No configured proof files/);
+  assert.equal(x.launch.mock.callCount(), 0);
+  await command('runFolder', host.Uri.file(path.join(nested, 'Proofs')));
+  assert.equal(x.launch.mock.callCount(), 1, errorMessage());
+  const [, dir] = x.launch.mock.calls[0].arguments;
+  assert.ok(dir);
+  const run = JSON.parse(await fs.readFile(path.join(dir, 'run.json'), 'utf8'));
+  assert.equal(run.root, nested);
+  assert.deepEqual(run.files, ['Proofs/Solution.lean']);
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(dir, 'template/proof-files.json'), 'utf8')), run.files);
+  assert.equal(await fs.readFile(path.join(dir, 'template/Other.lean'), 'utf8'), 'example : True := trivial\n');
+  x.child.emit('close', 0); await x.waitForStatus(dir, 'completed');
+});
+
+test('a declaration action keeps its own editor and rejects an outdated range', async t => {
+  const x = await setup(t), editor = await proofEditor(x.file);
+  t.mock.method(host.window, 'showTextDocument', async () => editor);
+  const selected = span(3, 4, 5);
+  await command('runAtSelection', x.file, selected, 'learn', 0);
+  assert.match(errorMessage(), /declaration changed/i);
+  assert.equal(x.launch.mock.callCount(), 0);
+  await command('runAtSelection', x.file, selected, 'learn', editor.document.version);
+  assert.equal(x.launch.mock.callCount(), 1, errorMessage());
+  const [invocation, dir] = x.launch.mock.calls[0].arguments; assert.ok(invocation && dir);
+  assert.ok(invocation.args[invocation.args.indexOf('--prompt') + 1].endsWith(editor.document.getText(selected)));
+  assert.equal(x.workflow.mock.callCount(), 0);
+  x.child.emit('close', 0); await x.waitForStatus(dir, 'completed');
+});
+
+test('a UTF-8 BOM and CRLF source preserve the passage as shown in the editor', async t => {
+  const x = await setup(t);
+  const original = await fs.readFile(x.file.fsPath, 'utf8');
+  const editor = await proofEditor(x.file);
+  await fs.writeFile(x.file.fsPath, '\uFEFF' + original.replaceAll('\n', '\r\n'));
+  editor.selection = span(0, 0, 7);
+  t.mock.method(host.window, 'showTextDocument', async () => editor);
+  await command('openProofFile', x.root, 'Proofs/Solution.lean');
+  await command('runSelection');
+  assert.equal(x.launch.mock.callCount(), 1, errorMessage());
+  const [invocation, directory] = x.launch.mock.calls[0].arguments; assert.ok(invocation && directory);
+  const prompt = invocation.args[invocation.args.indexOf('--prompt') + 1];
+  assert.match(prompt, /\(lines 1–1\)/);
+  assert.ok(prompt.endsWith('\n\ntheorem'));
+  assert.deepEqual(await fs.readFile(path.join(directory, 'template/Proofs/Solution.lean')), await fs.readFile(x.file.fsPath));
+  x.child.emit('close', 0); await x.waitForStatus(directory, 'completed');
+});

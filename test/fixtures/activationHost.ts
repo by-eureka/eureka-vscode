@@ -21,6 +21,17 @@ export const ViewColumn = { Beside: -2 };
 export class Range {
   constructor(readonly start: number, readonly end: number, readonly endLine?: number, readonly endCharacter?: number) {}
 }
+export class Selection {
+  constructor(readonly start: {line: number; character: number}, readonly end: {line: number; character: number}) {}
+  get isEmpty() { return this.start.line === this.end.line && this.start.character === this.end.character; }
+}
+export class CodeAction {
+  constructor(readonly title: string, readonly kind: string) {}
+}
+export class CodeLens {
+  constructor(readonly range: Range, readonly command: object) {}
+}
+export const SymbolKind = { Function: 11, Method: 5, Constant: 13 };
 export const DiagnosticSeverity = { Error: 0, Warning: 1 };
 export class Diagnostic {
   source?: string;
@@ -56,7 +67,7 @@ export const window = {
   showErrorMessage: mock.fn<(text: string) => void>(),
   showQuickPick: async (_items: { id: string; label: string; description: string }[], _options: { title: string; canPickMany?: boolean }): Promise<unknown> => undefined,
   showWarningMessage: async (_text: string, _options: { modal: boolean; detail: string }, _action: string): Promise<string | undefined> => undefined,
-  showInformationMessage: (_text: string) => {},
+  showInformationMessage: async (_text: string) => {},
 };
 export const workspace = {
   workspaceFolders: [] as { uri: ReturnType<typeof file> }[],
