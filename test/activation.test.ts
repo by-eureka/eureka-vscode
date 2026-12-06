@@ -93,3 +93,146 @@ test('reopening a profile reconciles interrupted runs, deleted entries and recov
     assert.equal(host.channels.length, 0);
   }
 });
+
+type PickItems = Parameters<typeof host.window.showQuickPick>[0];
+
+async function savedRuns(t: TestContext) {
+  const p = await profile(t);
+  const workspace = path.join(p.storage, 'workspace');
+  await fs.mkdir(workspace);
+  await fs.writeFile(path.join(workspace, 'Proof.lean'), 'theorem original : True := trivial');
+  const entry = (title: string, started: number): HistoryRun => {
+    const id = randomUUID();
+    return { id, title, started, directory: path.join(p.storage, 'runs', id), root: workspace,
+      status: 'completed', workflow: 'autoprove', files: ['Proof.lean'] };
+  };
+  const local = entry('First proof', 2);
+  const imported = { ...entry('External proof', 1), root: undefined, directory: path.join(p.storage, 'import') };
+  for (const run of [local, imported]) {
+    await fs.mkdir(run.directory, { recursive: true });
+    await fs.writeFile(path.join(run.directory, 'trace.jsonl'), run.title!);
+  }
+  p.state.set('runs', [local, imported]);
+  host.workspace.isTrusted = true;
+  t.after(() => { host.workspace.isTrusted = false; });
+  activate(p.context);
+  return { ...p, workspace, local, imported };
+}
+
+test('switching runs offers recovered titles, files and projects and focuses the assistant only after a selection', async t => {
+  const { local, imported } = await savedRuns(t);
+  const focus = t.mock.method(host.commands, 'executeCommand');
+  const picker = t.mock.method(host.window, 'showQuickPick', async (items: PickItems) => {
+    assert.deepEqual(items.map(i => [i.id, i.label]), [[local.id, local.title], [imported.id, imported.title]]);
+    assert.match(items[1].description, /Imported trace/);
+    return undefined;
+  });
+  await host.handlers.get('eureka.switchRun')!();
+  assert.equal(focus.mock.callCount(), 0);
+  picker.mock.mockImplementation(async (items: PickItems) => items[1]);
+  await host.handlers.get('eureka.switchRun')!();
+  assert.deepEqual(focus.mock.calls.map(c => c.arguments), [['eureka.assistant.focus']]);
+  assert.equal(host.window.showErrorMessage.mock.callCount(), 0);
+});
+
+test('cancelled or overlapping deletion prompts leave all runs on disk', async t => {
+  const { storage, local, imported } = await savedRuns(t);
+  let signalOpen!: () => void, closePicker!: () => void;
+  const started = new Promise<void>(resolve => { signalOpen = resolve; });
+  const release = new Promise<void>(resolve => { closePicker = resolve; });
+  const picker = t.mock.method(host.window, 'showQuickPick', async (items: PickItems) => {
+    signalOpen();
+    await release;
+    return items;
+  });
+  const warning = t.mock.method(host.window, 'showWarningMessage');
+  const first = host.handlers.get('eureka.deleteRuns')!();
+  await started;
+  const second = host.handlers.get('eureka.deleteRuns')!();
+  closePicker();
+  await Promise.all([first, second]);
+  assert.equal(picker.mock.callCount(), 1, 'there should be only one deletion picker open');
+  assert.equal(warning.mock.callCount(), 1);
+  for (const run of [local, imported]) assert.equal(await fs.readFile(path.join(run.directory, 'trace.jsonl'), 'utf8'), run.title);
+  await assert.rejects(fs.access(path.join(storage, 'deleted-runs')), { code: 'ENOENT' });
+  picker.mock.mockImplementation(async () => undefined);
+  await host.handlers.get('eureka.deleteRuns')!();
+  assert.equal(warning.mock.callCount(), 1);
+});
+
+test('deleting a managed run and forgetting an imported trace survive a stale profile on reopening', async t => {
+  const { context, storage, workspace, state, local, imported } = await savedRuns(t);
+  t.mock.method(host.window, 'showQuickPick', async (items: PickItems) => items);
+  t.mock.method(host.window, 'showWarningMessage', async (...[text, options, action]: Parameters<typeof host.window.showWarningMessage>) => {
+    assert.match(text, /Delete 2 runs/);
+    assert.ok(options.modal && options.detail.includes('First proof') && options.detail.includes('External proof'));
+    assert.equal(action, 'Delete');
+    return action;
+  });
+  const info = t.mock.method(host.window, 'showInformationMessage');
+  await host.handlers.get('eureka.deleteRuns')!();
+  assert.equal(host.window.showErrorMessage.mock.callCount(), 0);
+  assert.match(info.mock.calls[0].arguments[0], /Deleted 2 runs/);
+  await assert.rejects(fs.access(local.directory), { code: 'ENOENT' });
+  assert.equal(await fs.readFile(path.join(imported.directory, 'trace.jsonl'), 'utf8'), imported.title);
+  assert.equal(await fs.readFile(path.join(workspace, 'Proof.lean'), 'utf8'), 'theorem original : True := trivial');
+  assert.deepEqual((await fs.readdir(path.join(storage, 'deleted-runs'))).sort(), [local.id, imported.id].sort());
+  assert.deepEqual(state.get('runs'), []);
+  await deactivate();
+  state.set('runs', [local, imported]);
+  activate(context);
+  await deactivate();
+  assert.deepEqual(state.get('runs'), []);
+});
+
+test('an untrusted window cannot open the saved run deletion picker', async t => {
+  const { local } = await savedRuns(t);
+  host.workspace.isTrusted = false;
+  const picker = t.mock.method(host.window, 'showQuickPick');
+  await host.handlers.get('eureka.deleteRuns')!();
+  assert.equal(picker.mock.callCount(), 0);
+  assert.match(host.window.showErrorMessage.mock.calls[0].arguments[0], /Trust the workspace/);
+  assert.equal(await fs.readFile(path.join(local.directory, 'trace.jsonl'), 'utf8'), local.title);
+});
+
+test('a detached controller prevents deletion before the confirmation prompt', async t => {
+  const { storage, context, state, local } = await savedRuns(t);
+  await deactivate();
+  state.set('runs', [{ ...local, status: 'running', controllerPid: process.pid }]);
+  activate(context);
+  t.mock.method(host.window, 'showQuickPick', async (items: PickItems) => items);
+  const warning = t.mock.method(host.window, 'showWarningMessage');
+  await host.handlers.get('eureka.deleteRuns')!();
+  assert.equal(warning.mock.callCount(), 0);
+  assert.match(host.window.showErrorMessage.mock.calls[0].arguments[0], /active in another VS Code window/);
+  assert.equal(await fs.readFile(path.join(local.directory, 'trace.jsonl'), 'utf8'), local.title);
+  await assert.rejects(fs.access(path.join(storage, 'deleted-runs')), { code: 'ENOENT' });
+});
+
+test('a storage error partway through a deletion leaves the remaining run available for retry', async t => {
+  const { context, state, storage, local } = await savedRuns(t);
+  await deactivate();
+  const id = randomUUID(), other = { ...local, id, title: 'Later proof', directory: path.join(storage, 'runs', id) };
+  await fs.mkdir(other.directory);
+  state.set('runs', [local, other]);
+  activate(context);
+  t.mock.method(host.window, 'showQuickPick', async (items: PickItems) => items);
+  const parked = other.directory + '.moved';
+  const warning = t.mock.method(host.window, 'showWarningMessage', async () => {
+    // The storage changes after preflight but before the user confirms.
+    await fs.rename(other.directory, parked);
+    await fs.writeFile(other.directory, 'occupied');
+    return 'Delete';
+  });
+  await host.handlers.get('eureka.deleteRuns')!();
+  assert.match(host.window.showErrorMessage.mock.calls[0].arguments[0], /special file/);
+  assert.deepEqual(state.get('runs'), [other]);
+  assert.deepEqual(await fs.readdir(path.join(storage, 'deleted-runs')), [local.id]);
+  assert.equal(await fs.readFile(other.directory, 'utf8'), 'occupied');
+  await fs.unlink(other.directory);
+  await fs.rename(parked, other.directory);
+  warning.mock.mockImplementation(async () => 'Delete');
+  await host.handlers.get('eureka.deleteRuns')!();
+  assert.deepEqual(state.get('runs'), []);
+  assert.deepEqual((await fs.readdir(path.join(storage, 'deleted-runs'))).sort(), [local.id, other.id].sort());
+});
