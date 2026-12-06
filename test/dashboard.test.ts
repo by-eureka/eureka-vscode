@@ -281,3 +281,16 @@ test('home workflow drafts preserve existing instructions and untrusted setup co
   assert.ok(!messages.some(m => m.type === 'startTask'));
   dom.window.close();
 });
+
+test('the trace distinguishes a raw Lean reply from a failed command', () => {
+  const { dom, post } = harness();
+  const state = workbenchState(1), turn = state.turns[0];
+  turn.calls = [{ name: 'lean_check', end: { seq: 1, data: { name: 'lean_check', summary: { total: 2, succeeded: 1, failed: 0, unreported: 1 } } } }];
+  post(state);
+  const doc = dom.window.document;
+  (doc.querySelector('.turn-summary') as HTMLButtonElement).click();
+  const row = doc.querySelector('.tool-row')!;
+  assert.match(row.textContent!, /1\/2 succeeded · 1 without a verdict/);
+  assert.equal(row.querySelector('.activity-dot')?.textContent, '·');
+  assert.equal(row.querySelector('.warning, .success'), null);
+});

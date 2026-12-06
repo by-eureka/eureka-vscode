@@ -31,8 +31,8 @@ jobs:
           --include=src/controller.ts --include=dist/src/controller.js
           --include=src/declarations.ts --include=dist/src/declarations.js
           --include=src/leanLenses.ts --include=dist/src/leanLenses.js
-      - name: Require all dashboard source lines to run in the webview unit tests
-        run: npx --no-install c8 check-coverage --lines 100 --per-file --include=media/dashboard.js
+      - name: Require full line coverage for the trace reader and dashboard
+        run: npx --no-install c8 check-coverage --lines 100 --per-file --include=media/dashboard.js --include=src/trace.ts --include=dist/src/trace.js
       - name: Check extension activation and command coverage
         run: npx --no-install c8 check-coverage --lines 74 --per-file --include=src/extension.ts --include=dist/src/extension.js
       - name: Upload TypeScript and dashboard unit coverage

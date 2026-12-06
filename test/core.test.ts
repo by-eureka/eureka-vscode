@@ -8,7 +8,7 @@ import { buildInvocation, controllerEnv, endpoint, keyId, RunSettings } from '..
 import { launchController } from '../src/controller';
 import { containedFile, relativeLeanPath } from '../src/paths';
 import { ProjectSpec, snapshotProject, projectSpec } from '../src/project';
-import { groupTurns, reasoningText, streamPreview, TraceReader } from '../src/trace';
+import { groupTurns, reasoningText, streamPreview, toolSummary, TRACE_LIMITS, TraceReader } from '../src/trace';
 
 async function temp(t: { after: (f: () => Promise<void>) => void }) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'eureka-vscode-test-'));
@@ -164,3 +164,46 @@ test('controller runs argv literally and SIGTERM lets it save its candidate and 
   const preview = await streamPreview(file);
   assert.equal(preview.text, 'visible thought'); assert.equal(preview.kind, 'provider-visible reasoning');
  });
+
+test('a long Lean batch retains verdict counts, shortened diagnostics and the full disk record', async t => {
+  const root = await temp(t), file = path.join(root, 'trace.jsonl');
+  const rows = [
+    { command: '#check Nat', messages: [], success: true },
+    { command: '#check missing', preview: 'unknown declaration', success: false, truncated: true },
+    { command: '#check old', raw: 'older provider output' },
+    ...Array.from({ length: 29 }, () => ({ command: '#check Nat -- ' + 'λ'.repeat(500), messages: [], success: true })),
+  ];
+  const raw = event('tool', { name: 'lean_check', call_id: 'probe', arguments: JSON.stringify({ commands: rows.map(x => x.command) }), output: JSON.stringify(rows) });
+  await fs.writeFile(file, JSON.stringify(raw) + '\n');
+  const reader = new TraceReader(file); await reader.read();
+  const summary = reader.events[0].data.summary;
+  assert.deepEqual([summary.total, summary.succeeded, summary.failed, summary.unreported], [32, 30, 1, 1]);
+  assert.equal(summary.commands[1].preview, 'unknown declaration'); assert.equal(summary.commands[1].truncated, true);
+  assert.equal(summary.commands[2].success, null); assert.equal(summary.commands[2].preview, 'older provider output');
+  assert.deepEqual(JSON.parse((await reader.rawEvent(1)).output), rows);
+});
+
+test('Lean sync, file edit and shell summaries preserve source diagnostics and byte counts', () => {
+  assert.deepEqual(toolSummary('lean_sync', '{"path":"Main.lean"}', JSON.stringify({
+    diagnostics: { counts: { error: 1, warning: 2, total: 3 } },
+    readiness: { blocking_diagnostics: [{ severity: 'error', message: 'unknown name', range: { start: { line: 4 } } }] },
+  })), { errors: 1, warnings: 2, total: 3, path: 'Main.lean', diagnostics: [{ severity: 'error', message: 'unknown name', line: 4 }] });
+  assert.deepEqual(toolSummary('write_file', JSON.stringify({ path: 'A.lean', content: 'λ\nsorry' }), ''), { path: 'A.lean', bytes: 8, sorries: 1, lines: 2 });
+  assert.deepEqual(toolSummary('apply_patch', JSON.stringify({ patch: '*** Update File: A.lean\n@@\n-sorry\n+rfl\n*** Update File: B.lean\n@@\n+exact h' }), ''),
+    { paths: ['A.lean', 'B.lean'], added: 2, removed: 1 });
+  assert.deepEqual(toolSummary('shell', '{"command":"lake build"}', '--- exit status: 2 ---'), { exit: '2', command: 'lake build' });
+});
+
+test('a complete event after an oversized record still has its own offset, turn and output', async t => {
+  const root = await temp(t), file = path.join(root, 'trace.jsonl');
+  const raw = event('tool', { name: 'lean_check', call_id: 'after-limit', turn: 1, output: '[{"command":"#check Nat","success":true,"messages":[]}]' });
+  await fs.writeFile(file, Buffer.alloc(TRACE_LIMITS.maxLineBytes, 97));
+  await fs.appendFile(file, 'end\n' + JSON.stringify(raw) + '\n');
+  const reader = new TraceReader(file); await reader.read(); await reader.read();
+  assert.equal(reader.malformed, 1); assert.equal(reader.events.length, 1);
+  assert.equal(reader.events[0].offset, TRACE_LIMITS.maxLineBytes + 4);
+  assert.deepEqual(await reader.rawEvent(1), raw);
+  const [turn] = groupTurns(reader.events);
+  assert.equal(turn.calls[0].end?.data.call_id, 'after-limit');
+  assert.equal(turn.calls[0].start, undefined);
+});
