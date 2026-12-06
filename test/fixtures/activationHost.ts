@@ -43,6 +43,8 @@ export const window = {
   registerWebviewViewProvider: resource,
   onDidChangeActiveTextEditor: resource,
   onDidChangeTextEditorSelection: resource,
+  showTextDocument: async (uri: ReturnType<typeof file>) => ({ document: { uri, fileName: uri.fsPath } }),
+  showOpenDialog: async (): Promise<ReturnType<typeof file>[] | undefined> => undefined,
   showInputBox: async (_options: InputBoxOptions): Promise<string | undefined> => undefined,
   showErrorMessage: mock.fn<(text: string) => void>(),
   showQuickPick: async (_items: { id: string; label: string; description: string }[], _options: { title: string; canPickMany?: boolean }): Promise<unknown> => undefined,
@@ -80,5 +82,22 @@ export const commands = {
   },
 };
 export const ConfigurationTarget = { Global: 1, Workspace: 2, WorkspaceFolder: 3 };
+export const TaskScope = { Global: 1 };
+export const TaskRevealKind = { Always: 1 };
+export const TaskPanelKind = { Dedicated: 1 };
+export class ProcessExecution {
+  constructor(readonly executable: string, readonly args: string[], readonly options?: { env: Record<string, string> }) {}
+}
+export class Task {
+  constructor(readonly definition: { id: string }, readonly scope: number, readonly name: string,
+              readonly source: string, readonly execution: ProcessExecution) {}
+}
+export type TaskResult = { execution: { task: Task }; exitCode?: number };
+export const tasks = {
+  onDidStartTaskProcess: (_callback: (event: TaskResult) => void) => resource(),
+  onDidEndTaskProcess: (_callback: (event: TaskResult) => void) => resource(),
+  onDidEndTask: (_callback: (event: TaskResult) => void) => resource(),
+  executeTask: async (_task: Task) => {},
+};
 export const StatusBarAlignment = { Left: 1 };
 export const CodeActionKind = { RefactorRewrite: 'refactor.rewrite' };

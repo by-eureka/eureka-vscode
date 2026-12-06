@@ -52,6 +52,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
   private pageSize = 100;
   private agentFilter = 'all';
   private settingUp = false;
+  private finishSetupWait?: () => void;
   private historyFilters = new WeakMap<vscode.Webview, HistoryFilter>();
   private historyReady: Promise<void>;
   private saveQueue: Promise<void> = Promise.resolve();
@@ -301,9 +302,9 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     }
     const files = await leanFiles(root);
     const selected = await vscode.window.showQuickPick(files.map(label => ({ label, picked: old?.files.includes(label) ?? false })), { canPickMany: true, title: 'Eureka: proof files the agent may edit', placeHolder: 'Dependencies remain readable; these are the editable proof targets.' });
-    if (!selected?.length) return;
+    if (!selected?.length || this.disposed) return;
     const theoremNames = await vscode.window.showInputBox({ title: 'Eureka: required theorem declarations', prompt: 'Fully qualified names, separated by commas. Every proof obligation must be listed.', value: old?.verification.theorem_names.join(', ') ?? '', validateInput: s => s.split(',').some(n => !n.trim()) ? 'Enter fully qualified theorem names.' : undefined });
-    if (theoremNames === undefined) return;
+    if (theoremNames === undefined || this.disposed) return;
     const spec: ProjectSpec = { files: selected.map(s => s.label), prepared: false, verification: {
       ...old?.verification,
       challenge_module: 'EurekaVSCode.Challenge', solution_module: 'EurekaVSCode.Solution',
@@ -371,29 +372,58 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
       await this.setup(); return;
     }
     await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Checking Eureka runtime' }, () => this.runtime(this.settings(root), root));
-    void vscode.window.showInformationMessage('Harness, Beam skill, packages, Docker image, elan and systemd user session are available. Each run also checks exact compiler and dependency revisions before calling the model.');
+    if (!this.disposed) void vscode.window.showInformationMessage(this.dockerMode()
+      ? 'The selected Docker runtime and project packages are available.'
+      : 'Harness, Beam skill, packages, Docker image, elan and systemd user session are available. Each run also checks exact compiler and dependency revisions before calling the model.');
   }
-  private async setup(): Promise<boolean> {
+  private async setup(forPendingRun = false): Promise<boolean> {
     this.trusted();
     if (this.settingUp) throw new Error('Setup is already running. Follow its terminal progress.');
-    if (this.processes.size) throw new Error('Finish or stop active runs before changing the runtime installation.');
+    if (this.processes.size || (this.launching && !forPendingRun)) throw new Error('Finish or dismiss the current run before changing its runtime installation.');
     const platform = setupPlatform(process.platform);
     if (!platform.supported) {
       await vscode.window.showInformationMessage(platform.title);
       return false;
     }
-    if (this.dockerMode()) return this.setupDocker();
+    this.settingUp = true;
+    try { return this.dockerMode() ? await this.setupDocker() : await this.setupNative(); }
+    finally { this.settingUp = false; }
+  }
+  private async runSetupTask(task: vscode.Task): Promise<number | undefined> {
+    const id = task.definition.id;
+    let started = false;
+    const listeners: vscode.Disposable[] = [];
+    const ended = new Promise<number | undefined>(resolve => {
+      this.finishSetupWait = () => resolve(undefined);
+      listeners.push(vscode.tasks.onDidStartTaskProcess(e => { if (e.execution.task.definition.id === id) started = true; }));
+      listeners.push(vscode.tasks.onDidEndTaskProcess(e => { if (e.execution.task.definition.id === id) resolve(e.exitCode); }));
+      listeners.push(vscode.tasks.onDidEndTask(e => { if (!started && e.execution.task.definition.id === id) resolve(undefined); }));
+    });
+    try {
+      await vscode.tasks.executeTask(task);
+      return await ended;
+    } finally {
+      this.finishSetupWait = undefined;
+      for (const listener of listeners) listener.dispose();
+    }
+  }
+  private async setupNative(): Promise<boolean> {
     const mode = await vscode.window.showQuickPick([
       { label: 'Set up a managed runtime', description: 'Install user-scoped Rust/elan, fetch the pinned harness, build Docker runtime; reuse system dependencies', mode: 'user' },
       { label: 'Set up runtime and missing system dependencies', description: 'Ubuntu 24.04. Sudo may install packages, a scoped Bubblewrap policy, and Docker-group access (host-level privilege); reconnect may be needed', mode: 'system' },
       { label: 'Use an existing Eureka dev checkout', description: 'Keep your installed tools and matching runtime', mode: 'existing' },
     ], { title: 'Eureka: runtime setup', placeHolder: 'Setup runs visibly in a terminal, downloads toolchains and builds a large image. It can be resumed.' });
-    if (!mode) return false;
+    if (!mode || this.disposed) return false;
     if (mode.mode === 'existing') {
       const picked = await vscode.window.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, canSelectMany: false, title: 'Choose the installed Eureka dev checkout' });
-      if (!picked?.[0]) return false;
-      await vscode.workspace.getConfiguration('eureka').update('harnessPath', picked[0].fsPath, vscode.ConfigurationTarget.Global);
-      await this.checkSetup(); return true;
+      if (!picked?.[0] || this.disposed) return false;
+      const root = await this.root().catch(() => undefined);
+      const harnessPath = picked[0].fsPath;
+      await this.runtime({ ...this.settings(root), harnessPath }, root);
+      if (this.disposed) return false;
+      await vscode.workspace.getConfiguration('eureka').update('harnessPath', harnessPath, vscode.ConfigurationTarget.Global);
+      void vscode.window.showInformationMessage('The selected Eureka checkout passed its runtime checks.');
+      return true;
     }
     const lock: RuntimeLock = JSON.parse(await fs.readFile(vscode.Uri.joinPath(this.context.extensionUri, 'runtime-lock.json').fsPath, 'utf8'));
     const storage = this.context.globalStorageUri.fsPath;
@@ -406,67 +436,75 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
         if (issue) throw new Error(issue);
       }
     }
-    this.settingUp = true;
+    if (this.disposed) return false;
     const setupId = randomUUID();
-    let completion: vscode.Disposable | undefined;
+    const env = Object.fromEntries(Object.entries(controllerEnv(undefined)).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+    const task = new vscode.Task({ type: 'eureka-setup', id: setupId }, vscode.TaskScope.Global, 'Set up Eureka runtime', 'Eureka', new vscode.ProcessExecution('/bin/bash', [
+      vscode.Uri.joinPath(this.context.extensionUri, 'scripts/setup-linux.sh').fsPath,
+      '--root', profile.root, '--revision', lock.harnessTree, '--rust', lock.rustToolchain,
+      '--lean', lock.leanToolchain, '--image', profile.image, ...(mode.mode === 'system' ? ['--allow-system'] : []),
+    ], { env }));
+    task.presentationOptions = { reveal: vscode.TaskRevealKind.Always, panel: vscode.TaskPanelKind.Dedicated, focus: true, clear: false };
+    const code = await this.runSetupTask(task);
+    if (this.disposed) return false;
+    if (code !== 0) {
+      void vscode.window.showWarningMessage(`Eureka setup ${code === 23 ? 'needs Docker access or a Linux sign-out/reconnect' : code === 21 ? 'needs a working systemd user session' : code === 22 ? 'needs Bubblewrap user-namespace permission' : 'did not finish'}. The terminal explains the next step. Run setup again to resume.`);
+      return false;
+    }
+    const receipt = path.join(profile.root, 'ready.json');
+    const ready = JSON.parse(await fs.readFile(receipt, 'utf8'));
+    if (ready.revision !== lock.harnessTree || ready.source !== profile.source || ready.packages !== profile.packages || ready.image !== profile.image) throw new Error('Setup completion record does not match the selected runtime.');
+    const installed = { harnessPath: profile.source, packagesPath: profile.packages, image: profile.image };
+    await this.runtime({ ...this.settings(), ...installed });
+    if (this.disposed) return false;
+    const config = vscode.workspace.getConfiguration('eureka');
+    const applied = new Map<string, { prior: unknown; value: string }>();
     try {
-      const env = Object.fromEntries(Object.entries(controllerEnv(undefined)).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
-      const task = new vscode.Task({ type: 'eureka-setup', id: setupId }, vscode.TaskScope.Global, 'Set up Eureka runtime', 'Eureka', new vscode.ProcessExecution('/bin/bash', [
-        vscode.Uri.joinPath(this.context.extensionUri, 'scripts/setup-linux.sh').fsPath,
-        '--root', profile.root, '--revision', lock.harnessTree, '--rust', lock.rustToolchain,
-        '--lean', lock.leanToolchain, '--image', profile.image, ...(mode.mode === 'system' ? ['--allow-system'] : []),
-      ], { env }));
-      task.presentationOptions = { reveal: vscode.TaskRevealKind.Always, panel: vscode.TaskPanelKind.Dedicated, focus: true, clear: false };
-      const ended = new Promise<number | undefined>(resolve => { completion = vscode.tasks.onDidEndTaskProcess(e => { if (e.execution.task.definition.id === setupId) resolve(e.exitCode); }); });
-      await vscode.tasks.executeTask(task);
-      const code = await ended;
-      if (code !== 0) {
-        void vscode.window.showWarningMessage(`Eureka setup ${code === 23 ? 'needs Docker access or a Linux sign-out/reconnect' : code === 21 ? 'needs a working systemd user session' : code === 22 ? 'needs Bubblewrap user-namespace permission' : 'did not finish'}. The terminal explains the next step. Run setup again to resume.`);
-        return false;
+      for (const [key, value] of Object.entries(installed)) {
+        const prior = config.inspect(key)?.globalValue;
+        await config.update(key, value, vscode.ConfigurationTarget.Global);
+        applied.set(key, { prior, value });
       }
-      const receipt = path.join(profile.root, 'ready.json');
-      const ready = JSON.parse(await fs.readFile(receipt, 'utf8'));
-      if (ready.revision !== lock.harnessTree || ready.source !== profile.source || ready.packages !== profile.packages || ready.image !== profile.image) throw new Error('Setup completion record does not match the selected runtime.');
-      const config = vscode.workspace.getConfiguration('eureka');
-      for (const [key, value] of Object.entries({ harnessPath: profile.source, packagesPath: profile.packages, image: profile.image })) await config.update(key, value, vscode.ConfigurationTarget.Global);
-      await this.runtime(this.settings());
-      void vscode.window.showInformationMessage('Eureka runtime is ready. The installer checked Docker bind mounts and the independent verifier without a model call. Configure your model and choose a Lean workflow.');
-      return true;
-    } finally { completion?.dispose(); this.settingUp = false; }
+    } catch (error) {
+      for (const [key, { prior, value }] of applied) {
+        if (config.inspect(key)?.globalValue === value) await config.update(key, prior, vscode.ConfigurationTarget.Global);
+      }
+      throw error;
+    }
+    void vscode.window.showInformationMessage('Eureka runtime is ready. The installer checked Docker bind mounts and the independent verifier without a model call. Configure your model and choose a Lean workflow.');
+    return true;
   }
   private async setupDocker() {
     await dockerAvailable();
     const lock: RuntimeLock = JSON.parse(await fs.readFile(vscode.Uri.joinPath(this.context.extensionUri, 'runtime-lock.json').fsPath, 'utf8'));
     const core = lock.dockerImages?.core;
     if (!core || !/^ghcr\.io\/by-eureka\/eureka-vscode-runtime@sha256:[a-f0-9]{64}$/.test(core)) throw new Error('The bundled Lean core runtime digest is invalid.');
+    if (this.disposed) return false;
     const selected = await vscode.window.showQuickPick([
       { label: 'Lean core', description: 'Download the verified Lean 4.35.0 runtime for projects without external packages.', image: core },
       { label: 'Use an existing runtime image', description: 'A locally built or already downloaded Eureka runtime.', image: '' },
     ], { title: 'Eureka: Choose a Docker Runtime', placeHolder: 'Docker manages the runtime. No Rust or Linux VM setup is needed.' });
-    if (!selected) return false;
+    if (!selected || this.disposed) return false;
     const image = selected.image || await vscode.window.showInputBox({ title: 'Eureka runtime image', value: this.settings().image, prompt: 'A trusted Eureka runtime image name or immutable digest.' });
-    if (!image?.trim()) return false;
-    this.settingUp = true;
-    let completion: vscode.Disposable | undefined;
-    try {
-      if (selected.image) {
-        const id = randomUUID();
-        const task = new vscode.Task({ type: 'eureka-setup', id }, vscode.TaskScope.Global, 'Download Eureka runtime', 'Eureka', new vscode.ProcessExecution(dockerExecutable(), ['pull', image]));
-        task.presentationOptions = { reveal: vscode.TaskRevealKind.Always, panel: vscode.TaskPanelKind.Dedicated, focus: false };
-        const ended = new Promise<number | undefined>(resolve => { completion = vscode.tasks.onDidEndTaskProcess(e => { if (e.execution.task.definition.id === id) resolve(e.exitCode); }); });
-        await vscode.tasks.executeTask(task);
-        if (await ended !== 0) throw new Error('Runtime download did not finish. Retry setup to resume the download.');
-      }
-      const root = await this.root().catch(() => undefined);
-      const runtime = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Checking runtime and independently verifying a sample proof' }, async () => {
-        const runtime = await prepareDockerRuntime(image, root);
-        await verifyDockerRuntime(runtime, this.context.globalStorageUri.fsPath);
-        return runtime;
-      });
-      await vscode.workspace.getConfiguration('eureka').update('image', runtime.image, vscode.ConfigurationTarget.Global);
-      void vscode.window.showInformationMessage('Eureka is ready. Docker and independent Lean verification passed. Configure your model and start a workflow.');
-      return true;
-    } finally { completion?.dispose(); this.settingUp = false; }
+    if (!image?.trim() || this.disposed) return false;
+    if (selected.image) {
+      const id = randomUUID();
+      const task = new vscode.Task({ type: 'eureka-setup', id }, vscode.TaskScope.Global, 'Download Eureka runtime', 'Eureka', new vscode.ProcessExecution(dockerExecutable(), ['pull', image]));
+      task.presentationOptions = { reveal: vscode.TaskRevealKind.Always, panel: vscode.TaskPanelKind.Dedicated, focus: false };
+      const code = await this.runSetupTask(task);
+      if (this.disposed) return false;
+      if (code !== 0) throw new Error('Runtime download did not finish. Retry setup to resume the download.');
+    }
+    const root = await this.root().catch(() => undefined);
+    const runtime = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Checking runtime and independently verifying a sample proof' }, async () => {
+      const runtime = await prepareDockerRuntime(image, root);
+      await verifyDockerRuntime(runtime, this.context.globalStorageUri.fsPath);
+      return runtime;
+    });
+    if (this.disposed) return false;
+    await vscode.workspace.getConfiguration('eureka').update('image', runtime.image, vscode.ConfigurationTarget.Global);
+    void vscode.window.showInformationMessage('Eureka is ready. Docker and independent Lean verification passed. Configure your model and start a workflow.');
+    return true;
   }
   private async formalizeNotes(uris?: vscode.Uri[]) {
     this.trusted();
@@ -489,6 +527,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
   }
   private async run(scope: Scope, uris?: vscode.Uri[], input?: TaskInput) {
     this.trusted();
+    if (this.settingUp) throw new Error('Wait for runtime setup to finish before starting a run.');
     if (this.launching) throw new Error('Another run is being configured. Finish or dismiss its prompts first.');
     this.launching = true;
     let staging: string | undefined;
@@ -497,7 +536,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
       const parent = input?.continueFrom ? this.runs.find(r => r.id === input.continueFrom) : undefined;
       if (parent?.noteSources) throw new Error('Accept the proposed modules, then configure their proof targets before starting a proof follow-up.');
       const root = await this.root(parent?.root ? [vscode.Uri.file(parent.root)] : uris); if (!root) return;
-      if (((!this.dockerMode() && !this.settings(root).harnessPath) || (this.dockerMode() && this.settings(root).image === 'eureka-lean:dev')) && !(await this.setup())) return;
+      if (((!this.dockerMode() && !this.settings(root).harnessPath) || (this.dockerMode() && this.settings(root).image === 'eureka-lean:dev')) && !(await this.setup(true))) return;
       const settings = this.settings(root);
       const workflow = input ? { label: input.workflow } : await vscode.window.showQuickPick(workflows.map(([label, description]) => ({ label, description })), { title: 'Eureka: choose a workflow' });
       if (!workflow) return;
@@ -1037,6 +1076,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    this.finishSetupWait?.();
     clearInterval(this.timer);
     this.panel?.dispose();
     for (const item of this.subscriptions) item.dispose();

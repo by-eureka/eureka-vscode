@@ -70,6 +70,18 @@ async function reviewLifecycle(extensionUri: vscode.Uri, root: string) {
     assert.equal(vscode.window.activeTextEditor?.document.uri.fsPath, path.join(nested, 'Proofs/Solution.lean'), 'Configured proof file navigation opens the nested project');
     await vscode.commands.executeCommand('eureka.openProofFile', nested, '../Demo.lean');
     assert.equal(vscode.window.activeTextEditor?.document.uri.fsPath, path.join(nested, 'Proofs/Solution.lean'), 'Picker refuses files outside configured scope');
+    const lesson = path.join(root, 'prepared-lesson');
+    await fs.mkdir(lesson);
+    const verification = JSON.stringify({ challenge_module: 'Challenge', solution_module: 'Solution', theorem_names: ['demo'], permitted_axioms: [] });
+    await fs.writeFile(path.join(lesson, 'lean-toolchain'), 'leanprover/lean4:v4.35.0');
+    await fs.writeFile(path.join(lesson, 'Solution.lean'), before);
+    await fs.writeFile(path.join(lesson, 'proof-files.json'), '["Solution.lean"]');
+    await fs.writeFile(path.join(lesson, 'config.json'), verification);
+    await vscode.window.showTextDocument(vscode.Uri.file(path.join(lesson, 'Solution.lean')));
+    await vscode.commands.executeCommand('eureka.prepareProject');
+    assert.equal(vscode.window.activeTextEditor?.document.uri.fsPath, path.join(lesson, 'config.json'), 'Prepare reopens the active Lake template');
+    assert.equal(await fs.readFile(path.join(lesson, 'config.json'), 'utf8'), verification);
+    await assert.rejects(fs.access(path.join(lesson, '.eureka/project.json')), { code: 'ENOENT' });
     let doc = await vscode.workspace.openTextDocument(original); await vscode.window.showTextDocument(doc, { preview: false });
     const range = new vscode.Range(0, 0, 1, 7);
     const provider = vscode.languages.registerDocumentSymbolProvider({ scheme: 'file', pattern: '**/*.lean' }, { provideDocumentSymbols: () => [new vscode.DocumentSymbol('demo', 'True', vscode.SymbolKind.Function, range, new vscode.Range(0, 8, 0, 12))] });
