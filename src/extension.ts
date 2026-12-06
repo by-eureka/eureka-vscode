@@ -769,7 +769,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
   }
   private currentReview(id: unknown): ReviewSession {
     const session = this.reviewSession;
-    if (!session || session.id !== id || session.runId !== this.selected) throw new Error('This review is no longer current. Reopen the task’s changes.');
+    if (this.disposed || !session || session.id !== id || session.runId !== this.selected) throw new Error('This review is no longer current. Reopen the task’s changes.');
     return session;
   }
   private async discardReview(id: unknown) {
@@ -778,19 +778,31 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     const run = this.getRun()!; run.dismissed = true;
     this.reviewSession = undefined; await this.saveRuns(); this.navigate('task'); await this.refresh();
   }
-  private async requireOpenProject(root: string) {
+  private async requireReviewWorkspace(id: unknown, root: string) {
     const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(root));
     if (!folder || folder.uri.scheme !== 'file' || !await canonicalWorkspaceContains(root, folder.uri.fsPath)) {
       throw new Error(`Open the original project in this window to change its files: ${root}`);
     }
+    this.trusted();
+    this.currentReview(id);
+  }
+  private async saveReviewDocument(doc: vscode.TextDocument, file: string, failures: string[]): Promise<boolean> {
+    try {
+      if (await doc.save()) return true;
+      failures.push(file);
+    } catch (error) {
+      failures.push(`${file} (${error instanceof Error ? error.message : String(error)})`);
+    }
+    return false;
   }
   private async acceptReview(id: unknown, file?: string, all = false) {
     this.trusted(); const session = this.currentReview(id); if (session.busy) return;
     const run = this.getRun()!, targets = session.files.filter(f => (all || f.file === (file ?? session.selectedFile)) && ['pending', 'unsaved'].includes(f.status));
     if (!targets.length) return;
-    await this.requireOpenProject(run.root!);
-    session.busy = true; session.error = undefined; await this.refresh();
+    session.busy = true; session.error = undefined;
     try {
+      await this.requireReviewWorkspace(id, run.root!);
+      await this.refresh();
       const agent = this.reader(run).agents.get(session.agentId);
       if (!agent?.candidate) throw new Error('The saved candidate is no longer available.');
       const captured = await Promise.all(run.files.map(async name => ({ file: name, text: await readArtifact(run.directory, run.files.length > 1 ? path.join(agent.candidate!, name) : agent.candidate!, 4 * 1024 * 1024) })));
@@ -802,19 +814,23 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
         if (f.isNew && f.status === 'pending') { if (await exists(original)) throw new Error(`${f.file} was created while reviewing. Reopen the comparison.`); return undefined; }
         return vscode.workspace.openTextDocument(vscode.Uri.file(path.join(run.root!, f.file)));
       }));
+      await this.requireReviewWorkspace(id, run.root!);
       const edit = new vscode.WorkspaceEdit();
       for (let i = 0; i < targets.length; i++) {
         const doc = documents[i], f = targets[i];
         if (!doc) { const uri = vscode.Uri.file(path.join(run.root!, f.file)); edit.createFile(uri, { overwrite: false }); edit.insert(uri, new vscode.Position(0, 0), f.text); continue; }
-        if (!unchangedSinceReview(doc.getText(), f) && !(f.status === 'unsaved' && sourceHash(doc.getText()) === sourceHash(f.text))) throw new Error(`${f.file} changed while you were reviewing. Reopen the review to compare the latest source.`);
+        const current = doc.getText();
+        const unchanged = f.status === 'unsaved' ? current === f.text : unchangedSinceReview(current, f);
+        if (!unchanged) throw new Error(`${f.file} changed while you were reviewing. Reopen the review to compare the latest source.`);
         if (f.status === 'pending') edit.replace(doc.uri, new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)), f.text);
       }
-      await this.requireOpenProject(run.root!);
       if (edit.size && !(await vscode.workspace.applyEdit(edit))) throw new Error('VS Code could not apply the changes. Your editor contents were preserved.');
+      for (const target of targets) target.status = 'unsaved';
+      const failures: string[] = [];
       for (let i = 0; i < targets.length; i++) {
-        const f = targets[i], doc = documents[i] ?? await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(run.root!, f.file))); f.status = 'unsaved';
+        const f = targets[i], doc = documents[i] ?? await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(run.root!, f.file)));
         const expected = sourceHash(f.text);
-        if (await doc.save()) {
+        if (await this.saveReviewDocument(doc, f.file, failures)) {
           f.status = 'accepted';
           f.acceptedHere = !doc.isDirty && sourceHash(doc.getText()) === expected && f.before !== f.text;
           run.accepted ??= {}; delete run.accepted[f.file];
@@ -822,7 +838,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
           else if (sourceHash(doc.getText()) !== expected || doc.isDirty) session.error = `${f.file} changed during saving. Your latest contents are preserved; automatic undo is unavailable. Recheck the file with Lean.`;
         }
       }
-      if (targets.some(f => f.status === 'unsaved')) session.error = 'The changes are in your editor, but a file could not be saved. Use Save in the editor to finish.';
+      if (failures.length) session.error = `Changes in ${failures.join(', ')} could not be saved. Retry Apply or use Save in the editor.`;
       this.diagnostics.clear(); await this.saveRuns();
     } catch (error) { session.error = error instanceof Error ? error.message : String(error); }
     finally { session.busy = false; await this.refresh(); }
@@ -831,14 +847,16 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     this.trusted(); const session = this.currentReview(id); if (session.busy) return;
     const run = this.getRun()!, targets = session.files.filter(f => f.status === 'accepted' && f.acceptedHere);
     if (!targets.length) return;
-    await this.requireOpenProject(run.root!);
-    session.busy = true; session.error = undefined; await this.refresh();
+    session.busy = true; session.error = undefined;
     try {
+      await this.requireReviewWorkspace(id, run.root!);
+      await this.refresh();
       const documents = await Promise.all(targets.map(async f => {
         const original = await sourceTarget(run.root!, f.file, f.isNew);
         if (original !== f.original) throw new Error('A proof path changed during review. Undo is disabled.');
         return vscode.workspace.openTextDocument(vscode.Uri.file(path.join(run.root!, f.file)));
       }));
+      await this.requireReviewWorkspace(id, run.root!);
       const edit = new vscode.WorkspaceEdit();
       for (let i = 0; i < targets.length; i++) {
         const doc = documents[i], f = targets[i];
@@ -846,14 +864,15 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
         if (f.isNew) edit.deleteFile(doc.uri);
         else edit.replace(doc.uri, new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)), f.before);
       }
-      await this.requireOpenProject(run.root!);
       if (!(await vscode.workspace.applyEdit(edit))) throw new Error('VS Code could not undo these changes.');
+      const failures: string[] = [];
       for (let i = 0; i < targets.length; i++) {
         const doc = documents[i], f = targets[i]; f.acceptedHere = false; delete run.accepted?.[f.file];
         if (f.isNew) { f.status = 'pending'; continue; }
-        if (!(await doc.save())) throw new Error(`The original source is restored in ${f.file}, but it could not be saved.`);
+        await this.saveReviewDocument(doc, f.file, failures);
         f.status = reviewStatus(doc.getText(), f.text, f.baseline, doc.isDirty);
       }
+      if (failures.length) session.error = `The original contents of ${failures.join(', ')} are in your editor. Use Save to write them to disk.`;
       await this.saveRuns();
     } catch (error) { session.error = error instanceof Error ? error.message : String(error); }
     finally { session.busy = false; await this.refresh(); }
