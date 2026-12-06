@@ -85,10 +85,12 @@ async function reviewLifecycle(extensionUri: vscode.Uri, root: string) {
     await vscode.commands.executeCommand('eureka.openFullComparison');
     const snapshots = vscode.workspace.textDocuments.filter(d => d.uri.scheme === 'eureka-record');
     assert.equal(snapshots.length, 2); assert.ok(snapshots.every(d => d.languageId === 'plaintext' && d.fileName.endsWith('.txt')), 'Both native diff sides are plaintext');
-    await vscode.commands.executeCommand('eureka.applyReviewedChanges');
+    await Promise.all([vscode.commands.executeCommand('eureka.applyReviewedChanges'),
+                       vscode.commands.executeCommand('eureka.applyReviewedChanges')]);
     doc = await vscode.workspace.openTextDocument(original);
     assert.equal(await fs.readFile(original, 'utf8'), after, 'Accept persists source'); assert.equal(doc.isDirty, false);
-    await vscode.commands.executeCommand('eureka.undoReviewedChanges');
+    await Promise.all([vscode.commands.executeCommand('eureka.undoReviewedChanges'),
+                       vscode.commands.executeCommand('eureka.undoReviewedChanges')]);
     assert.equal(await fs.readFile(original, 'utf8'), before, 'Undo restores and saves original source');
     await vscode.commands.executeCommand('eureka.applyReviewedChanges');
     doc = await vscode.workspace.openTextDocument(original);

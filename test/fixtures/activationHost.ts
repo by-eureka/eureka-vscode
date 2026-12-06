@@ -1,4 +1,6 @@
 import { mock } from 'node:test';
+import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type { InputBoxOptions } from 'vscode';
 
 export const resources: { dispose: ReturnType<typeof mock.fn<() => void>> }[] = [];
@@ -10,7 +12,24 @@ export const resource = () => {
   return item;
 };
 
+const file = (fsPath: string) => ({ scheme: 'file', fsPath, toString: () => pathToFileURL(fsPath).href });
+export const Uri = { file, joinPath: (root: ReturnType<typeof file>, ...parts: string[]) => file(path.join(root.fsPath, ...parts)) };
+export const ViewColumn = { Beside: -2 };
+export class Range {
+  constructor(readonly start: number, readonly end: number) {}
+}
+export class WorkspaceEdit {
+  replacements: { uri: ReturnType<typeof file>; range: Range; text: string }[] = [];
+  get size() { return this.replacements.length; }
+  replace(uri: ReturnType<typeof file>, range: Range, text: string) { this.replacements.push({ uri, range, text }); }
+}
+
 export const window = {
+  createWebviewPanel: () => ({
+    visible: true, dispose() {}, reveal() {}, onDidDispose: resource,
+    webview: { html: '', cspSource: 'webview', asWebviewUri: (uri: ReturnType<typeof file>) => uri,
+      onDidReceiveMessage: resource, postMessage: async (_message: unknown) => true },
+  }),
   createStatusBarItem: () => ({ ...resource(), show() {}, hide() {} }),
   createOutputChannel: (name: string) => {
     const lines: string[] = [];
@@ -28,6 +47,11 @@ export const window = {
 };
 export const workspace = {
   isTrusted: false,
+  textDocuments: [] as {uri: ReturnType<typeof file>; getText(): string; isDirty: boolean}[],
+  findFiles: async () => [],
+  getWorkspaceFolder: (_uri: ReturnType<typeof file>): {uri: ReturnType<typeof file>} | undefined => undefined,
+  openTextDocument: async (_uri: ReturnType<typeof file>): Promise<unknown> => undefined,
+  applyEdit: async (_edit: WorkspaceEdit) => false,
   getConfiguration: (_section: string) => ({
     get: (_key: string, fallback?: unknown): unknown => fallback,
     update: async (_key: string, _value: unknown, _target: number) => {},
@@ -36,7 +60,7 @@ export const workspace = {
   registerTextDocumentContentProvider: resource,
 };
 export const languages = {
-  createDiagnosticCollection: resource,
+  createDiagnosticCollection: () => ({ ...resource(), clear() {} }),
   registerCodeActionsProvider: resource,
   registerCodeLensProvider: resource,
 };
