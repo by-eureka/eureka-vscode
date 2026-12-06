@@ -250,6 +250,54 @@ test('errors reading a completed candidate cannot hide the controller exit from 
   assert.ok(!('receipts' in x.records()[0]));
 });
 
+test('an owned run streams its active model turn and reopens with a receipt for the completed proof', async t => {
+  const x = await setup(t);
+  const panel = host.window.createWebviewPanel();
+  t.mock.method(host.window, 'createWebviewPanel', () => panel);
+  let receive!: (message: unknown) => void;
+  t.mock.method(panel.webview, 'onDidReceiveMessage', (listener: typeof receive) => { receive = listener; return host.resource(); });
+  type PanelState = { type: string; agents?: { id: string; stream?: { text: string; kind: string; bytes: number } }[] };
+  let state: PanelState | undefined;
+  t.mock.method(panel.webview, 'postMessage', async (message: PanelState) => {
+    if (message.type === 'state') state = message;
+    return true;
+  });
+  await command('runProject');
+  const [run] = x.records();
+  x.child.emit('spawn');
+  await x.waitForStatus(run.directory, 'running');
+  const trace = path.join(run.directory, 'trace.jsonl');
+  const event = (fields: object) => JSON.stringify({ attempt: 'lead', ts_ms: 1, ...fields }) + '\n';
+  await fs.writeFile(trace, event({ event: 'attempt_start', role: 'Lead' }) +
+    event({ event: 'model_start', turn: 1, request: path.join(run.directory, 'request-1.json') }));
+  const streamed = 'Checking the equality β';
+  const stream = JSON.stringify({ data: { type: 'response.output_text.delta', delta: streamed } }) + '\n';
+  await fs.writeFile(path.join(run.directory, 'stream-1.jsonl'), stream);
+  receive({ type: 'ready' });
+  await t.waitFor(() => assert.deepEqual(state?.agents?.find(a => a.id === 'lead')?.stream,
+    { kind: 'output text', text: streamed, bytes: Buffer.byteLength(stream) }));
+
+  const candidate = path.join(run.directory, 'candidate.lean');
+  const source = 'theorem solution : True := trivial\n';
+  await fs.writeFile(candidate, source);
+  await fs.appendFile(trace, event({ event: 'attempt_end', status: 'verified', candidate }));
+  x.child.emit('close', 0);
+  const hashes = { [run.files[0]]: createHash('sha256').update(source).digest('hex') };
+  await t.waitFor(async () => {
+    const saved = JSON.parse(await fs.readFile(path.join(run.directory, 'run.json'), 'utf8'));
+    assert.equal(saved.status, 'completed');
+    assert.equal(saved.receipts?.lead?.status, 'verified');
+    assert.deepEqual(saved.receipts.lead.hashes, hashes);
+  });
+  await deactivate();
+  x.state.clear();
+  activate(x.context);
+  x.workflow.mock.mockImplementation(async () => undefined);
+  await command('switchRun');
+  const restored = x.state.get('runs') as { id: string; receipts: { lead: { hashes: Record<string, string> } } }[];
+  assert.deepEqual(restored.find(entry => entry.id === run.id)?.receipts.lead.hashes, hashes);
+});
+
 test('dismissed, rejected and invalid launches leave no run or partial snapshot', async t => {
   const x = await setup(t);
   x.workflow.mock.mockImplementationOnce(async () => undefined);
