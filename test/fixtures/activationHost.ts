@@ -14,6 +14,7 @@ export const resource = () => {
 
 const file = (fsPath: string) => ({ scheme: 'file', fsPath, toString: () => pathToFileURL(fsPath).href });
 export const Uri = { file, joinPath: (root: ReturnType<typeof file>, ...parts: string[]) => file(path.join(root.fsPath, ...parts)) };
+export const ProgressLocation = { Notification: 15, Window: 10 };
 export const ViewColumn = { Beside: -2 };
 export class Range {
   constructor(readonly start: number, readonly end: number) {}
@@ -25,6 +26,9 @@ export class WorkspaceEdit {
 }
 
 export const window = {
+  withProgress: async <T>(_options: { title: string }, task: (progress: object, token: {
+    onCancellationRequested: (listener: () => void) => ReturnType<typeof resource>;
+  }) => Promise<T>) => task({}, { onCancellationRequested: () => resource() }),
   createWebviewPanel: () => ({
     visible: true, dispose() {}, reveal() {}, onDidDispose: resource,
     webview: { html: '', cspSource: 'webview', asWebviewUri: (uri: ReturnType<typeof file>) => uri,
@@ -46,6 +50,7 @@ export const window = {
   showInformationMessage: (_text: string) => {},
 };
 export const workspace = {
+  workspaceFolders: [] as { uri: ReturnType<typeof file> }[],
   isTrusted: false,
   textDocuments: [] as {uri: ReturnType<typeof file>; getText(): string; isDirty: boolean}[],
   findFiles: async () => [],

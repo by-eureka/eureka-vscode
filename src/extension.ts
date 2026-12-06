@@ -491,6 +491,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     this.trusted();
     if (this.launching) throw new Error('Another run is being configured. Finish or dismiss its prompts first.');
     this.launching = true;
+    let staging: string | undefined;
     try {
       const editor = this.leanEditor();
       const parent = input?.continueFrom ? this.runs.find(r => r.id === input.continueFrom) : undefined;
@@ -534,7 +535,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
         if (!refute) return;
       }
       const prompt = input ? input.prompt : await vscode.window.showInputBox({ title: `Eureka: ${workflow.label}`, prompt: `Instructions for ${files.join(', ')}. Results are saved for review.`, placeHolder: 'Describe the mathematical task or leave empty for the workflow default.' });
-      if (prompt === undefined) return;
+      if (prompt === undefined || this.disposed) return;
       let task = prompt || `Run the ${workflow.label} workflow on ${files.join(', ')}. Read the files and check your work with Lean.`;
       if (scope === 'selection') {
         if (!editor || editor.selection.isEmpty) throw new Error('Select the passage to work on first.');
@@ -545,9 +546,6 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
       const dirty = vscode.workspace.textDocuments.some(d => d.isDirty && (inside(root, d.uri.fsPath) || d.uri.fsPath === root));
       if (dirty) throw new Error('Save modified project documents before starting so the run uses the source shown in your editor.');
       const id = randomUUID(), directory = path.join(this.context.globalStorageUri.fsPath, 'runs', id);
-      await fs.mkdir(path.join(directory, 'store'), { recursive: true, mode: 0o700 });
-      try { await snapshotProject(root, path.join(directory, 'template'), spec, files, notes ? Object.fromEntries(notes.sources.map(s => [s.output, '-- Translation proposal from ' + s.input + '\n'])) : {}); if (notes) await writeNotesInput(path.join(directory, 'template'), notes); }
-      catch (e) { await fs.rm(directory, { recursive: true, force: true }); throw e; }
       const invocation = buildInvocation(settings, directory, workflow.label, task, refute);
       if (parent) {
         if (parent.root !== root || this.processes.has(parent.id) || files.length !== parent.files.length || files.some(f => !parent.files.includes(f))) throw new Error('A follow-up must use the same project and proof files as its completed task.');
@@ -560,12 +558,20 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
       }
       const run: Run = { id, directory, root, files, newFiles: notes?.sources.map(s => s.output), noteSources: notes?.sources.map(({ name, hash, output }) => ({ name, hash, output })), prompt: notes ? (notes.instructions || `Formalize ${notes.sources.length} notes into ${notes.folder}`) : task, parentRun: parent?.id, workflow: workflow.label, model: settings.model, started: Date.now(), status: 'starting' };
       if (dockerRuntime) run.dockerContainer = containerName(directory);
+      if (this.disposed) return;
+      staging = directory;
+      await fs.mkdir(path.join(directory, 'store'), { recursive: true, mode: 0o700 });
+      await snapshotProject(root, path.join(directory, 'template'), spec, files, notes ? Object.fromEntries(notes.sources.map(s => [s.output, '-- Translation proposal from ' + s.input + '\n'])) : {});
+      if (notes) await writeNotesInput(path.join(directory, 'template'), notes);
       await fs.writeFile(path.join(directory, 'run.json'), JSON.stringify(run, null, 2), { mode: 0o600 });
+      if (this.disposed) return;
       const child = launchController(invocation, directory, key, dockerRuntime ? { storage: this.context.globalStorageUri.fsPath, runtime: dockerRuntime } : undefined);
+      staging = undefined;
       this.runs.unshift(run); this.selected = id; this.reviewSession = undefined; this.pageSize = 100; this.agentFilter = 'all';
       this.processes.set(id, child); this.ownedRuns.add(id);
       child.once('spawn', () => {
-        run.status = 'running'; run.controllerPid = child.pid;
+        if (run.status === 'starting') run.status = 'running';
+        run.controllerPid = child.pid;
         if (child.pid) void fs.writeFile(path.join(directory, 'pid'), String(child.pid) + '\n', { mode: 0o600 }).catch(e => this.log(`Could not save controller PID: ${String(e)}`));
         void this.saveRuns(); void this.refresh();
       });
@@ -577,6 +583,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
         if (!this.disposed && !this.sidebar?.visible && !this.panel?.visible) void vscode.window.showInformationMessage(`Eureka: ${run.status}`, 'Review changes').then(action => { if (action) { this.selected = run.id; void this.guard(() => this.openReview()); } });
       });
       await this.saveRuns();
+      if (this.disposed) return;
       if (input || this.sidebar?.visible) { await vscode.commands.executeCommand('eureka.assistant.focus'); this.navigate('task'); }
       else this.dashboard('task');
       void vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: `Eureka: ${workflow.label}`, cancellable: true }, async (_progress, token) => {
@@ -585,7 +592,10 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
         finally { cancellation.dispose(); }
       });
       await this.refresh();
-    } finally { this.launching = false; }
+    } finally {
+      try { if (staging) await fs.rm(staging, { recursive: true, force: true }); }
+      finally { this.launching = false; }
+    }
   }
   private async stop(id?: string) {
     this.trusted();
@@ -709,17 +719,23 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     await vscode.window.showTextDocument(await this.virtualDocument(name, text, language), { preview: true });
   }
   private async captureCompletedRun(run: Run) {
+    await this.saveRuns();
     const reader = this.reader(run); await reader.read();
-    await this.captureReceipts(run); await this.saveRuns(); await this.refresh();
+    await this.captureReceipts(run, true); await this.refresh();
   }
-  private async captureReceipts(run: Run) {
+  private async captureReceipts(run: Run, final = false) {
     if (!this.ownedRuns.has(run.id) || !run.root) return;
     let changed = false;
     for (const agent of this.reader(run).agents.values()) {
       if (!agent.candidate || !['verified', 'reported', 'finished', 'failed', 'rejected', 'not_submitted'].includes(agent.status) || run.receipts?.[agent.id]) continue;
-      const sources = await Promise.all(run.files.map(async file => ({ file, text: await readArtifact(run.directory, run.files.length > 1 ? path.join(agent.candidate!, file) : agent.candidate!, 4 * 1024 * 1024) })));
-      run.receipts ??= Object.create(null);
-      run.receipts![agent.id] = candidateReceipt(agent.status, sources); changed = true;
+      try {
+        const sources = await Promise.all(run.files.map(async file => ({ file, text: await readArtifact(run.directory, run.files.length > 1 ? path.join(agent.candidate!, file) : agent.candidate!, 4 * 1024 * 1024) })));
+        run.receipts ??= Object.create(null);
+        run.receipts![agent.id] = candidateReceipt(agent.status, sources); changed = true;
+      } catch (error) {
+        // A candidate can still be written during a refresh. Report missing output at exit.
+        if (final) this.log(`Could not capture candidate for ${agent.id} in run ${run.id}: ${String(error)}`);
+      }
     }
     if (changed) await this.saveRuns();
   }

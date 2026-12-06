@@ -39,7 +39,7 @@ async function managedSetup(expectedDigest: string) {
 
 interface ProofEdit { file: string; before: string; after: string }
 
-async function proveAndReview(root: string, edits: ProofEdit[], launch: () => Thenable<unknown>) {
+async function launchInNewRun(launch: () => Thenable<unknown>) {
   const runs = path.join(process.env.EUREKA_SMOKE_PROFILE!, 'User/globalStorage/by-eureka.eureka-lean/runs');
   const prior = new Set(await fs.readdir(runs).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return [];
@@ -48,7 +48,11 @@ async function proveAndReview(root: string, edits: ProofEdit[], launch: () => Th
   await launch();
   const id = (await fs.readdir(runs)).find(value => !prior.has(value));
   assert.ok(id, 'Controller created a new run');
-  const run = path.join(runs, id);
+  return path.join(runs, id);
+}
+
+async function proveAndReview(root: string, edits: ProofEdit[], launch: () => Thenable<unknown>) {
+  const run = await launchInNewRun(launch);
   let hashes: Record<string, string> | undefined;
   for (let i = 0; i < 480; i++) {
     const record = JSON.parse(await fs.readFile(path.join(run, 'run.json'), 'utf8'));
@@ -138,12 +142,13 @@ export async function installedProof(workspace: string, image: string) {
   const proof = before.replace('by\n  sorry', 'Nat.add_comm a b').replace('by\n  sorry', 'Nat.two_mul n');
   const single = { file, before, after: proof };
   let edits = [single];
-  let requests = 0;
+  let requests = 0, holdResponse = false;
   const server = http.createServer((req, res) => {
     if (req.url !== '/responses' || req.method !== 'POST') { res.writeHead(404).end(); return; }
     req.resume();
     const call = (name: string, args: object, index = 0) => ({ type: 'function_call', call_id: `call-${requests}-${name}-${index}`, name, arguments: JSON.stringify(args) });
     requests++;
+    if (holdResponse) return;
     const calls = edits.map((edit, index) => call('write_file', { path: edit.file, content: edit.after }, index));
     const events = [...calls, call('submit', {})].map(item => ({ type: 'response.output_item.done', item }));
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
@@ -167,6 +172,26 @@ export async function installedProof(workspace: string, image: string) {
       const files = edits.map(edit => vscode.Uri.file(path.join(project.root, edit.file)));
       await proveAndReview(project.root, edits, () => runFiles(files));
       assert.ok(requests > priorRequests, 'Two-module proof reached the model fixture');
+
+      holdResponse = true;
+      const beforeStop = requests;
+      const run = await launchInNewRun(() => runFiles(files));
+      try {
+        for (let i = 0; i < 480 && requests === beforeStop; i++) await delay(250);
+        assert.ok(requests > beforeStop, 'The running controller reached the waiting model');
+      } finally {
+        await vscode.commands.executeCommand('eureka.stop');
+      }
+      let record;
+      for (let i = 0; i < 240; i++) {
+        record = JSON.parse(await fs.readFile(path.join(run, 'run.json'), 'utf8'));
+        if (!['starting', 'running', 'stopping'].includes(record.status)) break;
+        await delay(250);
+      }
+      assert.equal(record.status, 'stopped', 'The installed extension persisted the cancellation');
+      assert.deepEqual(record.files, edits.map(edit => edit.file));
+      for (const edit of edits) assert.equal(await fs.readFile(path.join(project.root, edit.file), 'utf8'), edit.before);
+      console.log('PASS Stop saved the terminal status and preserved both workspace modules');
     }
-  } finally { server.close(); }
+  } finally { server.close(); server.closeAllConnections(); }
 }
