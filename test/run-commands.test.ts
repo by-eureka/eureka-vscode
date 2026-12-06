@@ -11,6 +11,7 @@ import type { RunSettings } from '../src/invocation';
 import * as host from './fixtures/activationHost';
 import { activate, deactivate, profile } from './fixtures/testExtension';
 
+const launchNative = controller.launchController;
 const command = (name: string, ...args: unknown[]) => host.handlers.get('eureka.' + name)!(...args);
 type SavedRun = { id: string; status: string; directory: string; files: string[]; exitCode?: number };
 const errorMessage = () => host.window.showErrorMessage.mock.calls.at(-1)?.arguments[0] ?? '';
@@ -58,6 +59,7 @@ for (const [exit, status] of [[0, 'completed'], [2, 'unfinished'], [1, 'failed']
     assert.deepEqual(await fs.readFile(x.file.fsPath), await fs.readFile(path.join(arg('--template'), 'Proofs/Solution.lean')));
     x.child.emit('spawn');
     await x.waitForStatus(directory, 'running');
+    if (exit === 2) await fs.mkdir(path.join(directory, 'store', 'pool-fixture'));
     x.child.emit('close', exit);
     await x.waitForStatus(directory, status);
     await deactivate(); x.state.clear(); activate(x.context);
@@ -66,6 +68,110 @@ for (const [exit, status] of [[0, 'completed'], [2, 'unfinished'], [1, 'failed']
     assert.deepEqual(x.records().map(r => [r.status, r.exitCode, r.files]), [[status, exit, ['Proofs/Solution.lean']]]);
   });
 }
+
+test('a legacy usage error reopens as a failed launch and keeps its diagnostic', async t => {
+  const x = await setup(t);
+  await command('runProject');
+  const dir = x.records()[0].directory;
+  const diagnostic = "error: unexpected argument '--obsolete' found\n\nUsage: harness [OPTIONS]\n";
+  await fs.writeFile(path.join(dir, 'run.log'), diagnostic);
+  x.child.emit('close', 2);
+  await x.waitForStatus(dir, 'failed');
+  await deactivate(); x.state.clear(); activate(x.context);
+  x.workflow.mock.mockImplementation(async () => undefined);
+  await command('switchRun');
+  assert.equal(x.records()[0].status, 'failed');
+  assert.equal(x.records()[0].exitCode, 2);
+  assert.equal(await fs.readFile(path.join(dir, 'run.log'), 'utf8'), diagnostic);
+});
+
+test('a run with a trace keeps its unfinished status when a tool prints usage to the log', async t => {
+  const x = await setup(t);
+  await command('runProject');
+  const dir = x.records()[0].directory;
+  await fs.writeFile(path.join(dir, 'trace.jsonl'), JSON.stringify({ event: 'attempt_start', attempt: 'lead', ts_ms: 1 }) + '\n');
+  await fs.writeFile(path.join(dir, 'run.log'), 'error: missing file\nUsage: harness example\n');
+  x.child.emit('close', 2);
+  await x.waitForStatus(dir, 'unfinished');
+  assert.equal(x.records()[0].exitCode, 2);
+});
+
+const contractBinary = process.env.EUREKA_TEST_CLI;
+if (contractBinary) {
+  test('real controller argument rejection is saved and reopened as failed', async t => {
+    const x = await setup(t);
+    x.launch.mock.mockImplementation((invocation, directory) =>
+      launchNative({ ...invocation, executable: contractBinary, cwd: x.root,
+        args: [...invocation.args, '--unknown-workflow-option'] }, directory));
+    await command('runProject');
+    assert.equal(x.launch.mock.callCount(), 1, errorMessage());
+    const dir = x.records()[0].directory;
+    await x.waitForStatus(dir, 'failed');
+    await deactivate(); x.state.clear(); activate(x.context);
+    x.workflow.mock.mockImplementation(async () => undefined);
+    await command('switchRun');
+    assert.equal(x.records()[0].status, 'failed');
+    assert.ok([1, 2].includes(x.records()[0].exitCode!));
+    assert.match(await fs.readFile(path.join(dir, 'run.log'), 'utf8'), /unexpected argument '--unknown-workflow-option'/);
+    assert.deepEqual(await fs.readdir(path.join(dir, 'store')), []);
+  });
+}
+
+test('the dashboard opens the selected run log and reads the original failed tool and model records', async t => {
+  const x = await setup(t);
+  const panel = host.window.createWebviewPanel();
+  t.mock.method(host.window, 'createWebviewPanel', () => panel);
+  let receive!: (message: unknown) => void;
+  t.mock.method(panel.webview, 'onDidReceiveMessage', (listener: (message: unknown) => void) => { receive = listener; return host.resource(); });
+  const posted = t.mock.method(panel.webview, 'postMessage', async () => true);
+  const opened = t.mock.method(host.window, 'showTextDocument');
+  type Message = { type: string; requestId?: number; events?: number; message?: string };
+  const waitForMessage = (matches: (message: Message) => boolean) => t.waitFor(() => {
+    const message = posted.mock.calls.map(call => call.arguments[0] as Message).find(matches);
+    assert.ok(message, 'Expected a reply from the run dashboard');
+    return message;
+  });
+  await command('runProject');
+  const { id, directory } = x.records()[0];
+  const log = path.join(directory, 'run.log'), trace = path.join(directory, 'trace.jsonl');
+  const request = path.join(directory, 'request.json'), response = path.join(directory, 'response.json');
+  const requestText = JSON.stringify({ model: 'local', input: 'Check the claim.' });
+  await fs.writeFile(request, requestText);
+  await fs.writeFile(response, JSON.stringify({ output: [{ type: 'reasoning', summary: [{ text: 'Tried induction.' }] }] }));
+  await fs.writeFile(log, 'The proof did not finish.\n');
+  const commandText = '#check no_such_lemma', output = JSON.stringify([{ command: commandText, success: false }]);
+  const records = [
+    { event: 'model', text: 'I could not close the goal.', request, response },
+    { event: 'tool', name: 'lean_check', arguments: commandText, output },
+    { event: 'model', text: 'x'.repeat(65000) },
+  ].map(event => ({ ...event, attempt: 'lead', turn: 1, ts_ms: 1 }));
+  await fs.writeFile(trace, records.map(event => JSON.stringify(event)).join('\n') + '\n');
+  x.child.emit('close', 2);
+  await x.waitForStatus(directory, 'unfinished');
+  receive({ type: 'ready' });
+  await waitForMessage(message => message.type === 'state' && message.events === 3);
+  for (const [kind, seq, title, text] of [
+    ['answer', 1, 'Model answer', 'I could not close the goal.'], ['request', 1, 'Model request', requestText],
+    ['reasoning', 1, 'Provider-visible reasoning', 'Tried induction.'],
+    ['tool', 2, 'lean_check', 'Arguments\n' + commandText + '\n\nOutput\n' + output],
+    ['raw', 2, 'Raw trace record', JSON.stringify(records[1])],
+    ['request', 3, 'Model request', 'No saved model artifact is available for this turn.'],
+    ['answer', 3, 'Model answer', 'x'.repeat(64000)],
+  ] as const) {
+    const requestId = posted.mock.callCount() + 1;
+    receive({ type: 'detail', kind, seq, requestId });
+    const reply = await waitForMessage(message => message.type === 'detail' && message.requestId === requestId);
+    assert.deepEqual(reply, { type: 'detail', runId: id, requestId, seq, title, text, truncated: seq === 3 && kind === 'answer' });
+  }
+  for (const [type, file] of [['log', log], ['raw', trace]]) {
+    receive({ type });
+    const expected = await fs.realpath(file);
+    await t.waitFor(async () => assert.equal(await fs.realpath(opened.mock.calls.at(-1)!.arguments[0].fsPath), expected));
+  }
+  receive({ type: 'startTask', workflow: 'unknown', scope: 'project', prompt: '' });
+  await waitForMessage(message => message.type === 'error' && !!message.message?.includes('Choose a workflow'));
+  assert.equal(x.launch.mock.callCount(), 1);
+});
 
 test('Stop before the spawn notification stays stopped after the controller closes', async t => {
   const x = await setup(t);
@@ -165,5 +271,6 @@ test('disprove runs target the selected theorem and a cancelled choice never sta
   assert.equal(x.launch.mock.callCount(), 1, errorMessage());
   const [invocation] = x.launch.mock.calls[0].arguments; assert.ok(invocation);
   assert.equal(invocation.args[invocation.args.indexOf('--refute') + 1], 'two_mul_eq');
+  await fs.writeFile(path.join(x.records()[0].directory, 'trace.jsonl'), '');
   x.child.emit('close', 2); await x.waitForStatus(x.records()[0].directory, 'unfinished');
 });

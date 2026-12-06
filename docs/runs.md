@@ -30,6 +30,8 @@ Recheck the proof after changing dependencies or the project around it. A verifi
 
 Open **Eureka: Browse Runs**. Search tasks, files, models and projects. Filters and date sorting apply across saved history. Use the star to pin a run, the pencil to rename it, or **Eureka: Switch Run** to open a searchable picker.
 
+A failed launch can have a run log before it has a trace. Open the log for the controller diagnostic. An unfinished run started and may have saved a candidate.
+
 Owned runs live under `runs/<uuid>/` in the extension host's private VS Code global storage. Look for `run.json`, `run.log`, `trace.jsonl`, the project snapshot and `store/`. Requests and traces can contain private project source and model output. To read a CLI trace, run **Eureka: Open JSONL Trajectory** and select its file. Keep associated request and response files in the run directory to inspect them.
 
 ## Delete a run or recover after disconnect

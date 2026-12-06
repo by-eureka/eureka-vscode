@@ -32,7 +32,7 @@ export const window = {
   createWebviewPanel: () => ({
     visible: true, dispose() {}, reveal() {}, onDidDispose: resource,
     webview: { html: '', cspSource: 'webview', asWebviewUri: (uri: ReturnType<typeof file>) => uri,
-      onDidReceiveMessage: resource, postMessage: async (_message: unknown) => true },
+      onDidReceiveMessage: (_listener: (message: unknown) => void) => resource(), postMessage: async (_message: unknown) => true },
   }),
   createStatusBarItem: () => ({ ...resource(), show() {}, hide() {} }),
   createOutputChannel: (name: string) => {

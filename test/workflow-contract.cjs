@@ -1,6 +1,9 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
+const { randomUUID } = require('node:crypto');
+const { spawnSync } = require('node:child_process');
 const { workflows, isWorkflow } = require('../dist/src/workflows');
 const { buildInvocation } = require('../dist/src/invocation');
 
@@ -10,7 +13,14 @@ const contract = JSON.parse(fs.readFileSync(path.join(root, 'harness/contracts/v
 assert.equal(contract.version, 1);
 assert.deepEqual(workflows.map(([id]) => id).sort(), Object.keys(contract.workflows).sort());
 
-const run = path.join(root, 'contract-workspace');
+const binary = process.argv[3];
+const exit = binary ? JSON.parse(fs.readFileSync(path.join(root, 'harness/contracts/v1/cli-exit.json'), 'utf8')) : undefined;
+if (exit) {
+  assert.equal(exit.version, 1);
+  assert.deepEqual(exit.runExitCodes, { completed: 0, failed: 1, unfinished: 2 });
+}
+// This template intentionally does not exist. Reaching it proves the CLI accepted all arguments.
+const run = path.join(os.tmpdir(), randomUUID(), 'contract workspace');
 const settings = { harnessPath: root, packagesPath: '', image: 'contract', baseUrl: 'http://127.0.0.1',
   model: 'test', noBearerAuth: true, logprobs: false, maxTurns: 1, maxOutputTokens: 256,
   agents: 1, memoryMiB: 256, cpus: 1, effort: 'low' };
@@ -23,5 +33,12 @@ for (const name of Object.keys(contract.workflows)) {
   assert.equal(args[workflowIndex + 1], name);
   if (target) assert.deepEqual(args.slice(-2), ['--refute', target]);
   else assert.ok(!args.includes('--refute'));
+  if (binary) {
+    const result = spawnSync(binary, args, { encoding: 'utf8', timeout: 10000 });
+    if (result.error) throw result.error;
+    assert.equal(result.status, exit.runExitCodes.failed, name);
+    assert.equal(result.stdout, '', name);
+    assert.ok(result.stderr.includes('open template ' + path.join(run, 'template')), name + ': ' + result.stderr);
+  }
 }
 assert.equal(isWorkflow('retired-workflow'), false);

@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           repository: by-eureka/eureka
-          ref: ${{ github.event_name == 'schedule' && 'dev' || 'd54ffa3397d8df8f5c886182102f4911f19cd26c' }}
+          ref: ${{ github.event_name == 'schedule' && 'dev' || '522dc2e319cd15eef840bba5b35cd5fe13c2eb8b' }}
           path: controller
           persist-credentials: false
       - run: git -C controller rev-parse HEAD
@@ -26,9 +26,14 @@ jobs:
         with:
           node-version: 22
           package-manager-cache: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Build the controller consumed by the native extension
+        run: cargo build --locked --manifest-path controller/harness/Cargo.toml --bin harness
       - name: Check workflow compatibility
         working-directory: client
         run: |
           npm ci
           npm run compile
-          node test/workflow-contract.cjs ../controller
+          export EUREKA_TEST_CLI="$GITHUB_WORKSPACE/controller/harness/target/debug/harness"
+          node test/workflow-contract.cjs ../controller "$EUREKA_TEST_CLI"
+          node --test --test-name-pattern 'real controller argument rejection' dist/test/run-commands.test.js

@@ -1,11 +1,11 @@
 import { test, type TestContext } from 'node:test';
 import * as assert from 'node:assert/strict';
 import childProcess, { ChildProcess, type SpawnOptions } from 'node:child_process';
-import { fstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeSync } from 'node:fs';
+import { fstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { PassThrough } from 'node:stream';
-import { launchController, stopController } from '../src/controller';
+import { launchController, rejectedBeforeRun, stopController } from '../src/controller';
 
 function runDirectory(t: TestContext) {
   const storage = mkdtempSync(path.join(tmpdir(), 'eureka-controller-'));
@@ -115,4 +115,13 @@ test('a failed spawn releases the log descriptor and retains the startup log', t
   const closed = descriptor;
   assert.throws(() => fstatSync(closed), { code: 'EBADF' });
   assert.equal(readFileSync(path.join(directory, 'run.log'), 'utf8'), 'starting supervisor\n');
+});
+
+
+test('missing or unreadable run evidence keeps the controller exit inconclusive', async t => {
+  const { directory } = runDirectory(t);
+  assert.equal(await rejectedBeforeRun(directory), false);
+  const file = path.join(directory, 'ordinary-file');
+  writeFileSync(file, 'not a run directory');
+  assert.equal(await rejectedBeforeRun(file), false);
 });
