@@ -88,15 +88,32 @@ export async function ensureDockerRunStopped(directory: string) {
     if ((await dockerCommand(['ps', '-aq', '--filter', filter])).stdout.trim()) throw new Error('This Docker run still has a controller or worker container. Stop it and wait for cleanup before deleting its files.');
   }
 }
+async function checkSampleProof(store: string, source: string) {
+  const pools = (await fs.readdir(store, { withFileTypes: true })).filter(entry => entry.isDirectory() && entry.name.startsWith('pool-'));
+  if (pools.length !== 1) throw new Error('The Docker verifier did not produce a single sample proof run.');
+  const result = path.join(pools[0].name, 'attempts', 'reverification');
+  const candidate = path.join(result, 'candidate.lean');
+  try {
+    const receipt = JSON.parse((await readBeneath(store, path.join(result, 'result.json'), 64 * 1024)).toString('utf8'));
+    if (receipt?.status !== 'verified' || receipt.candidate !== path.join(store, candidate)) throw new Error('No matching verified receipt.');
+    const verified = await readBeneath(store, candidate, Buffer.byteLength(source));
+    if (!verified.equals(Buffer.from(source))) throw new Error('The verified source differs from the submitted source.');
+  } catch (error) {
+    throw new Error('Could not confirm the Docker sample proof. ' + (error as Error).message);
+  }
+}
 export async function verifyDockerRuntime(runtime: DockerRuntime, storage: string) {
   const directory = path.join(storage, 'runs', randomUUID());
-  await fs.mkdir(path.join(directory, 'store'), { recursive: true, mode: 0o700 });
+  const store = path.join(directory, 'store');
+  await fs.mkdir(store, { recursive: true, mode: 0o700 });
   const candidate = path.join(directory, 'setup-candidate.lean');
-  await fs.writeFile(candidate, 'theorem add_comm_nat (a b : Nat) : a + b = b + a := Nat.add_comm a b\n\ntheorem two_mul_eq (n : Nat) : 2 * n = n + n := Nat.two_mul n\n', { mode: 0o600 });
+  const source = 'theorem add_comm_nat (a b : Nat) : a + b = b + a := Nat.add_comm a b\n\ntheorem two_mul_eq (n : Nat) : 2 * n = n + n := Nat.two_mul n\n';
   try {
+    await fs.writeFile(candidate, source, { mode: 0o600 });
     await jsonCommand(controllerArguments(runtime, storage, directory), { executable: '/opt/eureka/harness/target/debug/harness', cwd: '/opt/eureka',
-      args: ['--template', '/opt/eureka/selftest', '--store', path.join(directory, 'store'), '--packages', '/opt/eureka/packages',
+      args: ['--template', '/opt/eureka/selftest', '--store', store, '--packages', '/opt/eureka/packages',
         '--image', runtime.image, '--docker-verifier', '--packages-volume', runtime.volume, '--verify-only', candidate, '--memory-mib', '2048', '--cpus', '1'] }, true);
+    await checkSampleProof(store, source);
   } finally {
     // Never remove artifacts if Docker cannot confirm that all work stopped.
     await ensureDockerRunStopped(directory);

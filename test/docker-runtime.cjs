@@ -1,15 +1,17 @@
-// Real Docker/Beam/Lean; scripted model only. Run after npm run compile.
+// Real Docker/Beam/Lean with a scripted model. CI loads the modules from the packaged VSIX.
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const http = require('node:http');
 const { randomUUID } = require('node:crypto');
 const { once } = require('node:events');
 const assert = require('node:assert/strict');
-const { prepareDockerRuntime, verifyDockerRuntime, dockerCommand, ensureDockerRunStopped } = require('../dist/src/docker');
-const { launchController, stopController } = require('../dist/src/controller');
-const { snapshotProject, projectSpec } = require('../dist/src/project');
-const { buildInvocation } = require('../dist/src/invocation');
-const { TraceReader } = require('../dist/src/trace');
+const { createRequire } = require('node:module');
+const extension = createRequire(path.resolve(process.env.EUREKA_TEST_EXTENSION || path.join(__dirname, '..'), 'package.json'));
+const { prepareDockerRuntime, verifyDockerRuntime, dockerCommand, ensureDockerRunStopped } = extension('./dist/src/docker');
+const { launchController, stopController } = extension('./dist/src/controller');
+const { snapshotProject, projectSpec } = extension('./dist/src/project');
+const { buildInvocation } = extension('./dist/src/invocation');
+const { TraceReader } = extension('./dist/src/trace');
 
 async function main() {
   const image = process.env.EUREKA_TEST_IMAGE;

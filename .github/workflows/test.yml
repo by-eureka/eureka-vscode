@@ -33,6 +33,8 @@ jobs:
           --include=src/leanLenses.ts --include=dist/src/leanLenses.js
       - name: Require full line coverage for the trace reader and dashboard
         run: npx --no-install c8 check-coverage --lines 100 --per-file --include=media/dashboard.js --include=src/trace.ts --include=dist/src/trace.js
+      - name: Require full line and function coverage for Docker setup
+        run: npx --no-install c8 check-coverage --per-file --lines 100 --functions 100 --include=src/docker.ts --include=dist/src/docker.js
       - name: Check extension activation and command coverage
         run: npx --no-install c8 check-coverage --lines 79 --per-file --include=src/extension.ts --include=dist/src/extension.js
       - name: Upload TypeScript and dashboard unit coverage
@@ -113,14 +115,15 @@ jobs:
           bash scripts/ci-bubblewrap.sh
           bash scripts/build-docker-runtime.sh core
           npm ci
-          npm run compile
-          node test/docker-runtime.cjs
+          npm run package -- linux
+          sha256sum --check SHA256SUMS
+          unzip -q eureka-lean-0.1.0-linux-x64.vsix -d "$RUNNER_TEMP/installed"
+          EUREKA_TEST_EXTENSION="$RUNNER_TEMP/installed/extension" node test/docker-runtime.cjs
           container=$(docker create "$IMAGE")
           trap 'docker rm "$container" >/dev/null' EXIT
           export EUREKA_TEST_CLI="$RUNNER_TEMP/bundled-harness"
           docker cp "$container:/opt/eureka/harness/target/debug/harness" "$EUREKA_TEST_CLI"
           node --test --test-name-pattern 'real controller argument rejection' dist/test/run-commands.test.js
-          npm run package -- linux
           EUREKA_PROOF_IMAGE="$IMAGE" EUREKA_INSTALL_EXTENSION="$PWD/eureka-lean-0.1.0-linux-x64.vsix" xvfb-run -a node scripts/test-host.cjs
   regression:
     runs-on: ubuntu-24.04
