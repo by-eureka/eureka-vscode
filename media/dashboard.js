@@ -255,14 +255,14 @@
     $('history-scroll').scrollTop = scroll;
     if (focus) [...list.querySelectorAll('[data-history-focus]')].find(n => n.dataset.historyFocus === focus)?.focus({ preventScroll: true });
   }
-  function callError(call) { const d = (call.end || call.start)?.data || {}, s = d.summary; return !!d.error || Number(s?.errors) > 0 || (s?.total > 0 && s.succeeded < s.total) || Number(s?.exit) > 0; }
+  function callError(call) { const d = (call.end || call.start)?.data || {}, s = d.summary; return !!d.error || Number(s?.errors) > 0 || (s?.total > 0 && (s.failed ?? (s.total - s.succeeded)) > 0) || Number(s?.exit) > 0; }
   function callLabel(call) {
     const d = (call.end || call.start)?.data || {}, s = d.summary || {}; let a = {};
     try { a = JSON.parse(call.start?.data?.arguments || d.arguments || '{}'); } catch {}
     const file = a.path || s.path || '';
     const names = { read_file: 'Read file', read_guide: 'Read guide', write_file: 'Write file', apply_patch: 'Edit source', lean_sync: 'Check Lean', lean_check: 'Try Lean commands', lean_goals: 'Inspect goals', lean_todo: 'Inspect proof holes', shell: 'Run command', spawn_subagents: 'Delegate a lemma', submit: 'Submit proof', finish_report: 'Finish report' };
     let description = file;
-    if (call.name === 'lean_check' && s.total != null) description = `${s.succeeded}/${s.total} succeeded`;
+    if (call.name === 'lean_check' && s.total != null) description = `${s.succeeded}/${s.total} succeeded` + (s.unreported ? ` · ${s.unreported} without a verdict` : '');
     else if (call.name === 'lean_sync' && s.errors != null) description = `${file}${file ? ' · ' : ''}${s.errors ? `${s.errors} diagnostics` : 'no errors'}`;
     else if (call.name === 'apply_patch') description = `${(s.paths || []).join(', ')}${s.added == null ? '' : ` · +${s.added} −${s.removed}`}`;
     else if (call.name === 'shell') description = s.command || a.command || '';
@@ -332,7 +332,9 @@
   }
   function toolRow(call, turn) {
     const e = call.end || call.start, label = callLabel(call), b = button('', () => inspect(e.seq, 'tool', label.name, turn.key), 'tool-row');
-    b.append(el('span', call.end ? callError(call) ? '!' : '✓' : '◌', `activity-dot ${callError(call) ? 'warning' : call.end ? 'success' : 'running'}`), el('span', label.name, 'tool-name'), el('span', label.description, 'tool-description'), el('span', '↗', 'row-arrow'));
+    const missingVerdict = call.end?.data?.summary?.unreported > 0;
+    const status = !call.end ? ['◌', 'running'] : callError(call) ? ['!', 'warning'] : missingVerdict ? ['·', 'muted'] : ['✓', 'success'];
+    b.append(el('span', status[0], `activity-dot ${status[1]}`), el('span', label.name, 'tool-name'), el('span', label.description, 'tool-description'), el('span', '↗', 'row-arrow'));
     b.title = `${label.name}${label.description ? ` · ${label.description}` : ''}`; return b;
   }
   function filteredTurns() {

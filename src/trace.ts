@@ -19,14 +19,21 @@ export function reasoningText(response: Data): string {
 }
 export function toolSummary(name: string, argumentsText: string, output: string): Data | undefined {
   try {
-    const a = JSON.parse(argumentsText || '{}');
     if (name === 'lean_check') {
       const results = JSON.parse(output || '[]');
       if (!Array.isArray(results)) return;
-      const commands = results.slice(0, 40).map((r: Data) => ({ command: String(r.command ?? '').slice(0, 300), success: !!r.success,
-        errors: (r.messages ?? []).filter((m: Data) => m.severity === 'error').slice(0, 3).map((m: Data) => String(m.text ?? m.message ?? '').slice(0, 400)) }));
-      return { commands: commands.slice(0, 40), succeeded: commands.filter(c => c.success).length, total: results.length };
+      const succeeded = results.filter(r => r?.success === true).length, failed = results.filter(r => r?.success === false).length;
+      const commands = results.slice(0, 40).map((r: Data) => {
+        const messages = Array.isArray(r?.messages) ? r.messages : [];
+        const preview = r?.preview ?? r?.raw;
+        return { success: typeof r?.success === 'boolean' ? r.success : null, truncated: r?.truncated === true,
+          command: String(r?.command ?? '').slice(0, 300),
+          errors: messages.filter(m => m?.severity === 'error').slice(0, 3).map(m => String(m.text || m.message || '').slice(0, 400)),
+          ...(typeof preview === 'string' ? { preview: preview.slice(0, 400) } : {}) };
+      });
+      return { succeeded, failed, unreported: results.length - succeeded - failed, total: results.length, commands };
     }
+    const a = JSON.parse(argumentsText || '{}');
     if (name === 'lean_sync') {
       const r = JSON.parse(output || '{}'), counts = r.diagnostics?.counts ?? {};
       return { errors: counts.error ?? 0, warnings: counts.warning ?? 0, total: counts.total ?? 0, path: r.path ?? a.path,
@@ -59,14 +66,23 @@ function boundedValue(value: unknown, budget: { chars: number; nodes: number }, 
   return result;
 }
 export function normalizeEvent(seq: number, event: Data, offset = 0, length = 0): TraceEvent {
-  const data: Data = Object.create(null), budget = { chars: 16384, nodes: 256 };
+  const data: Data = Object.create(null);
+  const leanBatch = event.event === 'tool' && event.name === 'lean_check';
+  const budget = { chars: leanBatch ? 12288 : 16384, nodes: 256 };
   for (const [key, value] of Object.entries(event).slice(0, 48)) {
     if (['event', 'attempt', 'ts_ms', 'turn', 'artifacts', 'request', 'response', 'candidate', 'files'].includes(key)) continue;
     if (budget.chars <= 0 || budget.nodes <= 0) break;
     const cap = trims[key] ?? 6000;
     data[key.slice(0, 128)] = boundedValue(typeof value === 'string' && value.length > cap ? value.slice(0, cap) + '… [full record available]' : value, budget);
   }
-  if (event.event === 'tool' || event.event === 'tool_start') data.summary = boundedValue(toolSummary(event.name, event.arguments, event.output ?? ''), budget);
+  if (event.event === 'tool' || event.event === 'tool_start') {
+    const summary = toolSummary(event.name, event.arguments, event.output ?? '');
+    if (leanBatch && summary) {
+      // Give each command space for a preview after retaining its verdict. The full record stays on disk.
+      const chars = Math.floor((4096 + budget.chars) / Math.max(1, summary.commands.length));
+      data.summary = { ...summary, commands: summary.commands.map((row: Data) => boundedValue(row, { chars, nodes: 16 })) };
+    } else data.summary = boundedValue(summary, budget);
+  }
   return { seq, ts: count(event.ts_ms), attempt: typeof event.attempt === 'string' ? event.attempt.slice(0, 256) : 'harness', event: String(event.event).slice(0, 128), turn: typeof event.turn === 'number' ? event.turn : undefined, data, offset, length };
 }
 

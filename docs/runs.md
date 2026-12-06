@@ -6,6 +6,8 @@ Open the Eureka sidebar or **Eureka: Show Runs and Trajectory**. **Task** shows 
 
 Use **Full record** or **Raw JSONL** for detail beyond the bounded live view. **Eureka: Show Findings in Problems** shows candidate diagnostics in VS Code. Closing the dashboard leaves an active run running. **Eureka: Stop Run and Save Candidate** asks the controller to stop and capture available work.
 
+Lean command batches show a count of successful checks. A raw response with no Lean verdict is listed separately. Open the tool row for the recorded command, diagnostics and any shortened preview.
+
 ## Read the verification result
 
 | What you see | What it establishes |
