@@ -32,7 +32,18 @@ def main():
             return digest, json.loads(raw)
 
     digest, index = manifest(args.revision + "-core")
-    platforms = {m["platform"]["architecture"]: m["digest"] for m in index["manifests"] if m["platform"]["os"] == "linux"}
+    platforms = {}
+    for descriptor in index["manifests"]:
+        platform = descriptor["platform"]
+        if platform["os"] != "linux":
+            continue
+        arch = platform["architecture"]
+        if arch in platforms:
+            raise ValueError(f"Duplicate Linux runtime platform {arch}")
+        child = descriptor["digest"]
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", child):
+            raise ValueError(f"Invalid manifest digest for {arch}")
+        platforms[arch] = child
     if set(platforms) != {"amd64", "arm64"}:
         raise ValueError(f"Unexpected runtime platforms {sorted(platforms)}")
     for arch, child in platforms.items():

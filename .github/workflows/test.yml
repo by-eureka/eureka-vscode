@@ -8,6 +8,25 @@ permissions:
 jobs:
   harness-contract:
     uses: ./.github/workflows/harness-contract.yml
+  python-helpers:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Test controller, project preparation and release helpers
+        run: |
+          python3 -m venv "$RUNNER_TEMP/python-helpers"
+          export PYTHON="$RUNNER_TEMP/python-helpers/bin/python"
+          "$PYTHON" -m pip install --only-binary=:all: -r test/python-requirements.txt
+          bash test/python-coverage.sh
+      - name: Upload isolated unit and combined Python coverage
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: extension-python-coverage
+          path: coverage/python/*.json
+          if-no-files-found: error
   vscode:
     runs-on: ubuntu-24.04
     steps:
@@ -21,8 +40,6 @@ jobs:
           cache-dependency-path: package-lock.json
       - run: npm ci
       - run: npm run test:coverage
-      - name: Qualify preview collection against offline CI artifacts
-        run: python3 -m unittest discover -s test -p 'test_release_candidate.py' -v
       - name: Require full coverage of candidate receipts, controller startup and Lean lemma ranges
         run: >-
           npx --no-install c8 check-coverage --100 --per-file
@@ -146,7 +163,7 @@ jobs:
           python3 -m unittest discover -s harness/tests -p 'test_*.py'
   checks:
     if: always()
-    needs: [harness-contract, vscode, vscode-macos, docker-runtime, regression]
+    needs: [harness-contract, python-helpers, vscode, vscode-macos, docker-runtime, regression]
     runs-on: ubuntu-24.04
     steps:
       - name: Require the plugin and runtime checks

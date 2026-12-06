@@ -81,9 +81,10 @@ def main():
         fresh(root / 'README.md', f'# StochBench Q{number}\n\nOpen `Proofs/Solution.lean` and use Eureka CodeLens. Dataset statement wrapped in a namespace, ported from upstream Lean 4.30 to this prepared Lean 4.35/Mathlib project. Proof holes remain intentional.\n\n' + attribution)
         fresh(base / 'notes' / f'StochBench-Q{number}.md', f'# StochBench Q{number}\n\n' + row['informal_statement'] + '\n\n' + attribution)
     parquet = fetch(args.cache, 'Debargha/leetcode-rust-lean', LEET, 'data/programs/train.parquet')
-    rows = pq.read_table(parquet, filters=[('task_id', 'in', ['add-digits', 'reverse-integer'])]).to_pylist()
-    if len(rows) != 2:
-        raise ValueError('Expected exactly two selected program rows')
+    tasks = ['add-digits', 'reverse-integer']
+    rows = pq.read_table(parquet, filters=[('task_id', 'in', tasks)]).to_pylist()
+    if sorted(row['task_id'] for row in rows) != tasks:
+        raise ValueError('Expected exactly two selected program rows, one per task')
     for row in rows:
         task = row['task_id']; root = base / 'leetcode' / task; projects.append(root)
         namespace = row['lean_function'].rsplit('.', 1)[0]
