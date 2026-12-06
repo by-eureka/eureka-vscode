@@ -157,6 +157,78 @@ test('a changed proof file keeps its comparison and recovery actions during a mu
   assert.equal(messages.at(-1).type, 'refreshReview');
 });
 
+test('a partially accepted result counts only the files saved and keeps the rest in review', t => {
+  const { dom, post, messages } = harness('task');
+  t.after(() => dom.window.close());
+  const doc = dom.window.document, state = reviewState();
+  state.run.files.push('Helper.lean');
+  state.review.files.push({ ...state.review.selected, file: 'Helper.lean' });
+  const heading = () => doc.querySelector('.result-card strong')?.textContent;
+  post(state);
+  assert.equal(heading(), '2 files ready to review');
+  state.review.files[0].status = 'accepted';
+  post(state);
+  assert.equal(heading(), '1 of 2 files accepted');
+  const resume = doc.querySelector<HTMLButtonElement>('.result-card button')!;
+  assert.equal(resume.textContent, 'Continue review');
+  resume.click();
+  assert.equal(messages.at(-1).type, 'review');
+  post({ type: 'navigate', tab: 'task' });
+  state.review.files[1].status = 'accepted';
+  post(state);
+  assert.equal(heading(), '2 files accepted');
+  assert.equal(doc.querySelector('.result-card button')?.textContent, 'View accepted changes');
+  for (const file of state.review.files) file.status = 'pending';
+  post(state);
+  assert.equal(heading(), '2 files ready to review');
+});
+
+test('imported traces keep model output readable without offering candidate actions', t => {
+  const { dom, post, messages } = harness('task');
+  t.after(() => dom.window.close());
+  const doc = dom.window.document, state = workbenchState(1);
+  Object.assign(state.run, { imported: true, reviewable: false, status: 'read only', files: [] });
+  state.agents[0].note = 'Claim from the imported trace';
+  post(state);
+  assert.equal(doc.querySelector('.result-heading')?.textContent, 'Saved trajectory');
+  assert.equal(doc.querySelector('.report-note pre')?.textContent, state.agents[0].note);
+  assert.equal(doc.querySelector('.success-heading, .result-card'), null);
+  assert.equal(doc.getElementById('followup-row')!.hidden, true);
+  doc.querySelector<HTMLButtonElement>('[data-tab=changes]')!.click();
+  assert.equal(doc.getElementById('load-review')!.hidden, true);
+  assert.ok(!messages.some(m => m.type === 'review'));
+});
+
+test('a translation report keeps its proposal and each save outcome visible during review', t => {
+  const { dom, post, messages } = harness('task');
+  t.after(() => dom.window.close());
+  const doc = dom.window.document, state = reviewState();
+  state.run.noteSources = [{ name: 'chapter.md' }];
+  Object.assign(state.agents[0], { status: 'reported', note: 'One section needs a proof.' });
+  state.review.verified = false;
+  post(state);
+  assert.equal(doc.querySelector('.result-heading')?.textContent, 'The report is ready.');
+  assert.match(doc.querySelector('.assistant-message')!.textContent!, /1 source note.*1 proposed module/);
+  assert.equal(doc.getElementById('followup-row')!.hidden, true);
+  post({ type: 'navigate', tab: 'changes' });
+  assert.equal(doc.getElementById('review-verdict')!.textContent, 'Translation proposal');
+  assert.equal(doc.getElementById('review-verdict')!.classList.contains('warning'), true);
+  const file = state.review.files[0];
+  const accept = doc.querySelector<HTMLButtonElement>('#accept-file')!;
+  file.status = 'unsaved'; state.review.busy = true; post(state);
+  assert.equal(accept.disabled, true); assert.equal(accept.textContent, 'Saving…');
+  file.truncated = true; state.review.busy = false; state.review.error = 'Could not save the file'; post(state);
+  assert.equal(doc.getElementById('diff-note')!.hidden, false);
+  assert.equal(doc.getElementById('review-error')!.textContent, state.review.error);
+  assert.equal(accept.disabled, false); assert.equal(accept.textContent, 'Save changes');
+  accept.click(); assert.equal(messages.at(-1).file, file.file);
+  file.status = 'unchanged'; state.review.error = undefined; post(state);
+  assert.equal(accept.hidden, true);
+  assert.match(doc.getElementById('review-next')!.textContent!, /already matches/);
+  doc.getElementById('open-reviewed-file')!.click();
+  assert.equal(messages.at(-1).type, 'openReviewedFile');
+});
+
 test('a follow-up uses the selected candidate once and a new run clears that selection', t => {
   const { dom, messages, post } = harness('task');
   t.after(() => dom.window.close());
