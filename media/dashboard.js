@@ -3,13 +3,16 @@
   const vscode = acquireVsCodeApi();
   const remembered = vscode.getState?.() || {};
   const sidebar = document.body.dataset.layout === 'sidebar';
-  const ui = { tab: remembered.tab || document.body.dataset.initialTab || 'home', query: '', kind: 'all', expanded: new Set(), follow: true, selectedTurn: '', detail: null, pending: false, continueFrom: false };
+  const ui = { tab: remembered.tab || document.body.dataset.initialTab || 'home', query: '', kind: 'all', expanded: new Set(), follow: true, selectedTurn: '', pending: false, continueFrom: false };
   const checkedRuns = new Set();
   let historyTimer, historySignature = '', projectSignature = '';
   const historyFilter = { query: '', status: 'all', project: '', sort: 'newest', page: 0 };
   let homeSignature = '';
   let state = null, taskSignature = '', traceSignature = '', reviewSignature = '', detailRequest = 0;
   const send = (type, fields = {}) => vscode.postMessage({ type, ...fields });
+  const sendRun = (type, fields = {}) => {
+    if (state?.selected) send(type, { ...fields, runId: state.selected });
+  };
   const el = (tag, text, cls) => { const n = document.createElement(tag); if (text != null) n.textContent = String(text); if (cls) n.className = cls; return n; };
   const $ = id => document.getElementById(id);
   const text = (id, value) => { if ($(id).textContent !== String(value ?? '')) $(id).textContent = String(value ?? ''); };
@@ -79,15 +82,15 @@
   $('browse-runs').onclick = () => { chooseTab('runs'); $('history-search').focus(); };
   $('history-switch').onclick = () => send('command', { command: 'switchRun' });
   document.querySelectorAll('[data-command]').forEach(b => b.onclick = () => { send('command', { command: b.dataset.command }); b.closest('details').open = false; });
-  document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { chooseTab(b.dataset.tab); if (b.dataset.tab === 'changes' && !state?.review && state?.run?.reviewable && !state.run.owned) send('review'); });
+  document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { chooseTab(b.dataset.tab); if (b.dataset.tab === 'changes' && !state?.review && state?.run?.reviewable && !state.run.owned) sendRun('review'); });
   document.querySelector('.tabs').onkeydown = e => {
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key) || !e.target.dataset.tab) return;
     e.preventDefault(); const tabs = [...document.querySelectorAll('[data-tab]')], index = tabs.indexOf(e.target);
     const next = e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : (index + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
     tabs[next].focus(); tabs[next].click();
   };
-  $('stop-task').onclick = () => send('stop');
-  $('expand-editor').onclick = () => send(ui.tab === 'changes' ? 'review' : 'openEditor', { tab: ui.tab });
+  $('stop-task').onclick = () => sendRun('stop');
+  $('expand-editor').onclick = () => ui.tab === 'changes' ? sendRun('review') : send('openEditor', { tab: ui.tab });
   $('error-open-proof').onclick = () => { $('error-banner').hidden = true; send('command', { command: 'openProofFile' }); };
   $('dismiss-error').onclick = () => { $('error-banner').hidden = true; };
   $('model-config').onclick = () => send('command', { command: 'configureModel' });
@@ -98,7 +101,7 @@
   $('continue-candidate').onchange = e => { ui.continueFrom = e.target.checked; updateComposer(); };
   $('composer').onsubmit = e => {
     e.preventDefault();
-    if (state?.run?.owned) { send('stop'); return; }
+    if (state?.run?.owned) { sendRun('stop'); return; }
     if (!state?.context?.runtimeReady) { send('command', { command: 'setup' }); return; }
     if (!state?.context?.connected) { send('command', { command: 'configureModel' }); return; }
     if (!$('prompt').value.trim() || ui.pending) return;
@@ -107,15 +110,21 @@
   };
   $('search').oninput = e => { ui.query = e.target.value.toLowerCase(); traceSignature = ''; renderTrace(); };
   $('trace-kind').onchange = e => { ui.kind = e.target.value; traceSignature = ''; renderTrace(); };
-  $('agent-filter').onchange = e => send('filter', { agent: e.target.value });
+  $('agent-filter').onchange = e => sendRun('filter', { agent: e.target.value });
   $('collapse-all').onclick = () => { ui.expanded.clear(); traceSignature = ''; renderTrace(); };
   $('follow-live').onclick = () => { ui.follow = true; $('trace-scroll').scrollTop = $('trace-scroll').scrollHeight; text('follow-live', 'Following live'); };
   $('trace-scroll').onscroll = () => { const v = $('trace-scroll'); if (v.scrollHeight - v.scrollTop - v.clientHeight > 80) { ui.follow = false; text('follow-live', 'Jump to latest'); } };
-  $('previous-page').onclick = () => { ui.follow = false; send('previous'); };
-  $('more-turns').onclick = () => send('earlier'); $('return-live').onclick = () => { ui.follow = true; send('live'); };
-  $('raw-trace').onclick = () => send('raw'); $('run-log').onclick = () => send('log'); $('show-problems').onclick = () => send('problems');
-  $('close-inspector').onclick = () => { ui.detail = null; $('inspector').hidden = true; };
-  $('load-review').onclick = () => send('review');
+  $('previous-page').onclick = () => { ui.follow = false; sendRun('previous'); };
+  $('more-turns').onclick = () => sendRun('earlier'); $('return-live').onclick = () => { ui.follow = true; sendRun('live'); };
+  $('raw-trace').onclick = () => sendRun('raw'); $('run-log').onclick = () => sendRun('log'); $('show-problems').onclick = () => sendRun('problems');
+  function closeInspector() {
+    detailRequest++;
+    $('inspector').hidden = true;
+    $('inspector-body').replaceChildren();
+    $('inspector-actions').replaceChildren();
+  }
+  $('close-inspector').onclick = closeInspector;
+  $('load-review').onclick = () => sendRun('review');
   const reviewAction = (type, fields = {}) => state?.review && send(type, { reviewId: state.review.id, ...fields });
   $('accept-file').onclick = () => reviewAction('accept', { file: state.review.selectedFile });
   $('accept-all').onclick = () => reviewAction('accept', { all: true });
@@ -123,7 +132,7 @@
   $('discard-review').onclick = () => reviewAction('discardReview');
   $('open-reviewed-file').onclick = () => reviewAction('openReviewedFile');
   $('full-comparison').onclick = () => reviewAction('openComparison');
-  const refreshReview = button('Refresh comparison', () => send('refreshReview'), 'text-button');
+  const refreshReview = button('Refresh comparison', () => sendRun('refreshReview'), 'text-button');
   refreshReview.id = 'refresh-review'; $('discard-review').after(refreshReview);
   const discardChanges = button('Discard changes', () => reviewAction('discardChanges'), 'button secondary');
   discardChanges.id = 'discard-changes'; refreshReview.after(discardChanges);
@@ -270,20 +279,20 @@
   }
   function inspect(seq, kind, title, turnKey) {
     if (ui.tab !== 'trace') chooseTab('trace');
-    ui.detail = { seq, kind, title, turnKey }; ui.selectedTurn = turnKey || ui.selectedTurn;
+    ui.selectedTurn = turnKey || ui.selectedTurn;
     $('inspector').hidden = false; text('inspector-title', title); $('inspector-body').replaceChildren(el('p', 'Loading details…', 'muted'));
     $('inspector-actions').replaceChildren();
     if (kind !== 'tool') for (const [label, value] of [['Answer', 'answer'], ['Reasoning', 'reasoning'], ['Request', 'request'], ['Raw', 'raw']]) $('inspector-actions').append(button(label, () => inspect(seq, value, label, turnKey), `detail-tab ${kind === value ? 'active' : ''}`));
-    else $('inspector-actions').append(button('Full record ↗', () => send('record', { seq }), 'text-button'));
+    else $('inspector-actions').append(button('Full record ↗', () => sendRun('record', { seq }), 'text-button'));
     if (kind === 'tool') {
       const call = (state.turns || []).flatMap(t => t.calls).find(c => (c.end || c.start)?.seq === seq);
       const data = (call?.end || call?.start)?.data || {}; let args = {};
       try { args = JSON.parse(data.arguments || '{}'); } catch {}
       const file = String(data.summary?.path || args.path || '').replace(/^\/work\//, '');
-      if (state.run.files?.includes(file)) $('inspector-actions').append(button('Open source ↗', () => send('source', { file, line: data.summary?.diagnostics?.[0]?.line || 0 }), 'text-button'));
-      if (data.summary?.diagnostics?.length) $('inspector-actions').append(button('Show in Problems', () => send('problems'), 'text-button'));
+      if (state.run.files?.includes(file)) $('inspector-actions').append(button('Open source ↗', () => sendRun('source', { file, line: data.summary?.diagnostics?.[0]?.line || 0 }), 'text-button'));
+      if (data.summary?.diagnostics?.length) $('inspector-actions').append(button('Show in Problems', () => sendRun('problems'), 'text-button'));
     }
-    const requestId = ++detailRequest; send('detail', { seq, kind, requestId });
+    const requestId = ++detailRequest; sendRun('detail', { seq, kind, requestId });
     document.querySelectorAll('.turn-row').forEach(n => n.classList.toggle('selected', n.dataset.key === ui.selectedTurn));
   }
   function renderTask() {
@@ -322,9 +331,9 @@
       const accepted = state.review?.files?.filter(f => f.status === 'accepted').length || 0;
       if (state.run.reviewable && hasCandidate) {
         const result = el('div', null, 'result-card'); result.append(el('strong', state.run.dismissed ? 'Candidate discarded. Your files were kept.' : `${(state.run.files || []).length} file${state.run.files?.length === 1 ? '' : 's'} ${accepted ? 'accepted' : 'ready to review'}`), el('span', (state.run.files || []).join(', '), 'muted'));
-        result.append(button(state.run.dismissed ? 'Review again' : accepted ? 'View accepted changes' : 'Review changes', () => { chooseTab('changes'); send('review'); }, state.run.dismissed ? 'button secondary' : 'button primary')); assistant.append(result);
+        result.append(button(state.run.dismissed ? 'Review again' : accepted ? 'View accepted changes' : 'Review changes', () => { chooseTab('changes'); sendRun('review'); }, state.run.dismissed ? 'button secondary' : 'button primary')); assistant.append(result);
       }
-      if (state.run.status === 'failed') assistant.append(button('Open run log', () => send('log'), 'button secondary'));
+      if (state.run.status === 'failed') assistant.append(button('Open run log', () => sendRun('log'), 'button secondary'));
     }
     const usage = state.usage || {}, totals = el('div', `${compact(usage.input_tokens)} input · ${compact(usage.output_tokens)} output · ${state.tools || 0} tools`, 'message-meta'); assistant.append(totals);
     content.append(assistant);
@@ -348,11 +357,14 @@
     });
   }
   function renderTrace() {
-    if (!state?.run || ui.tab !== 'trace') return;
-    const sig = JSON.stringify([state.selected, state.events, state.filter, state.historical, state.turns[0]?.key, state.turns.length, ui.query, ui.kind, [...ui.expanded]]);
+    if (ui.tab !== 'trace') return;
+    const loaded = state.turns || [];
+    const sig = JSON.stringify([state.selected, state.events, state.filter, state.historical, loaded[0]?.key, loaded.length, ui.query, ui.kind, [...ui.expanded]]);
     if (sig === traceSignature) return; traceSignature = sig;
     const scroll = $('trace-scroll'), oldScroll = scroll.scrollTop, list = $('trace-list'); list.replaceChildren();
     const turns = filteredTurns(); $('trace-empty').hidden = !!turns.length;
+    text('trace-empty', state.run ? 'No matching activity in this page.' : 'Select a run to see its trace.');
+    for (const id of ['raw-trace', 'run-log', 'show-problems']) $(id).disabled = !state.run;
     for (const turn of turns) {
       const row = el('div', null, `turn-row ${turn.key === ui.selectedTurn ? 'selected' : ''}`); row.dataset.key = turn.key; row.setAttribute('role', 'listitem');
       const expanded = ui.expanded.has(turn.key), errors = turn.calls.filter(callError).length, summary = button('', () => {
@@ -385,7 +397,7 @@
     const agent = $('agent-filter'); agent.replaceChildren();
     for (const [value, label] of [['all', 'All agents'], ...(state.agents || []).map(a => [a.id, `${a.parent ? '↳ ' : ''}${a.label}`])]) { const o = el('option', label); o.value = value; agent.append(o); }
     agent.value = state.filter || 'all';
-    $('previous-page').hidden = !state.hasEarlier; $('more-turns').hidden = state.totalTurns <= state.turns.length; $('return-live').hidden = !state.historical;
+    $('previous-page').hidden = !state.hasEarlier; $('more-turns').hidden = (state.totalTurns || 0) <= loaded.length; $('return-live').hidden = !state.historical;
     text('trace-page-label', `${turns.length} shown · ${state.historical ? 'earlier history' : 'recent activity'}`);
     renderActivityMap(turns);
   }
@@ -467,7 +479,7 @@
     const message = event.data;
     if (message?.type === 'state') {
       const changed = state?.selected !== message.selected;
-      if (changed) { ui.expanded.clear(); ui.selectedTurn = ''; ui.detail = null; $('inspector').hidden = true; ui.continueFrom = false; taskSignature = ''; traceSignature = ''; reviewSignature = ''; if (ui.pending && message.run) { $('prompt').value = ''; persist(); } }
+      if (changed) { ui.expanded.clear(); ui.selectedTurn = ''; closeInspector(); ui.follow = true; ui.continueFrom = false; taskSignature = ''; traceSignature = ''; reviewSignature = ''; if (ui.pending && message.run) { $('prompt').value = ''; persist(); } }
       if (message.run?.owned || message.run?.status !== state?.run?.status) ui.pending = false;
       state = message; render();
     } else if (message?.type === 'historyDeleted') { for (const id of message.ids || []) checkedRuns.delete(id); historySignature = ''; renderHistory();
@@ -483,7 +495,7 @@
     else if (message?.type === 'error') { $('error-open-proof').hidden = true; ui.pending = false; text('error-text', message.message); $('error-banner').hidden = false; updateComposer(); }
     else if (message?.type === 'detail' && message.requestId === detailRequest && message.runId === state?.selected) {
       text('inspector-title', message.title); $('inspector-body').replaceChildren(el('pre', message.text, 'detail-text'));
-      if (message.truncated) $('inspector-body').append(el('p', 'Preview abbreviated.', 'muted'), button('Open full record ↗', () => send('record', { seq: message.seq }), 'text-button'));
+      if (message.truncated) $('inspector-body').append(el('p', 'Preview abbreviated.', 'muted'), button('Open full record ↗', () => sendRun('record', { seq: message.seq }), 'text-button'));
     }
   });
   send('ready');
