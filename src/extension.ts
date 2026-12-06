@@ -189,17 +189,17 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
   private async deleteRuns(ids?: string[]) {
     this.trusted();
     if (this.deletingRuns) return;
-    if (!ids) {
-      const picked = await vscode.window.showQuickPick(this.runs.filter(r => !this.processes.has(r.id)).map(r => ({ label: runTitle(r), description: `${r.status} · ${r.root ? path.basename(r.root) : 'Imported trace'}`, id: r.id })), { title: 'Eureka: Delete Saved Runs', canPickMany: true, matchOnDescription: true });
-      ids = picked?.map(r => r.id);
-    }
-    if (!ids?.length) return;
-    const targets = [...new Set(ids)].map(id => this.runs.find(r => r.id === id));
-    if (targets.some(r => !r)) throw new Error('A selected run is no longer in history. Refresh the Runs view.');
-    const runs = targets as Run[];
-    if (this.reviewSession?.busy && runs.some(r => r.id === this.reviewSession?.runId)) throw new Error('Wait for the current review operation before deleting this run.');
     this.deletingRuns = true;
     try {
+      if (!ids) {
+        const picked = await vscode.window.showQuickPick(this.runs.filter(r => !this.processes.has(r.id)).map(r => ({ label: runTitle(r), description: `${r.status} · ${r.root ? path.basename(r.root) : 'Imported trace'}`, id: r.id })), { title: 'Eureka: Delete Saved Runs', canPickMany: true, matchOnDescription: true });
+        ids = picked?.map(r => r.id);
+      }
+      if (!ids?.length) return;
+      const targets = [...new Set(ids)].map(id => this.runs.find(r => r.id === id));
+      if (targets.some(r => !r)) throw new Error('A selected run is no longer in history. Refresh the Runs view.');
+      const runs = targets as Run[];
+      if (this.reviewSession?.busy && runs.some(r => r.id === this.reviewSession?.runId)) throw new Error('Wait for the current review operation before deleting this run.');
       await this.refresh();
       for (const run of runs) if (run.dockerContainer) await ensureDockerRunStopped(run.directory);
       const directories = await Promise.all(runs.map(r => checkRunDeletion(this.context.globalStorageUri.fsPath, r, this.processes.has(r.id))));

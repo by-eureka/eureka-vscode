@@ -10,7 +10,7 @@ export const resource = () => {
 };
 
 export const window = {
-  createStatusBarItem: () => ({ ...resource(), show() {} }),
+  createStatusBarItem: () => ({ ...resource(), show() {}, hide() {} }),
   createOutputChannel: (name: string) => {
     const lines: string[] = [];
     channels.push({ name, lines });
@@ -20,6 +20,9 @@ export const window = {
   onDidChangeActiveTextEditor: resource,
   onDidChangeTextEditorSelection: resource,
   showErrorMessage: mock.fn<(text: string) => void>(),
+  showQuickPick: async (_items: { id: string; label: string; description: string }[], _options: { title: string; canPickMany?: boolean }): Promise<unknown> => undefined,
+  showWarningMessage: async (_text: string, _options: { modal: boolean; detail: string }, _action: string): Promise<string | undefined> => undefined,
+  showInformationMessage: (_text: string) => {},
 };
 export const workspace = {
   isTrusted: false,
@@ -32,6 +35,7 @@ export const languages = {
   registerCodeLensProvider: resource,
 };
 export const commands = {
+  executeCommand: async (_name: string) => {},
   registerCommand(name: string, handler: (...args: unknown[]) => unknown) {
     if (handlers.has(name)) throw new Error('Command already registered: ' + name);
     handlers.set(name, handler);
