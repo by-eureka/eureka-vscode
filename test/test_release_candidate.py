@@ -9,6 +9,8 @@ import tempfile
 import unittest
 import zipfile
 
+from preview_fixture import write_vsix
+
 
 COLLECT = Path(__file__).resolve().parents[1] / "scripts/release/collect.py"
 REPO = "by-eureka/eureka-vscode"
@@ -46,7 +48,7 @@ else:
 """)
         gh.chmod(0o755)
         self.git("init", "-q")
-        self.manifest = {"name": "eureka-lean", "version": "0.1.0"}
+        self.manifest = {"name": "eureka-lean", "publisher": "by-eureka", "version": "0.1.0"}
         self.lock = {"harnessRevision": "b" * 40, "harnessTree": "c" * 40,
                      "leanToolchain": "lean-fixture", "rustToolchain": "rust-fixture", "packages": []}
         write_json(self.checkout / "package.json", self.manifest)
@@ -69,10 +71,9 @@ else:
             for target in TARGETS:
                 if target.startswith(platform):
                     package = source / f"eureka-lean-0.1.0-{target}.vsix"
-                    with zipfile.ZipFile(package, "w") as bundle:
-                        bundle.writestr("extension/package.json", json.dumps(self.manifest))
-                        bundle.writestr("extension/runtime-lock.json", json.dumps(self.lock))
-                        bundle.writestr("extension/platform.txt", target)
+                    write_vsix(package, self.manifest, self.lock, [
+                        {"Id": "eureka-lean", "Version": "0.1.0", "Publisher": "by-eureka", "TargetPlatform": target}
+                    ])
                     artifacts.append(dict(target=target, filename=package.name,
                                           sha256=hashlib.sha256(package.read_bytes()).hexdigest()))
             write_json(source / "build-info.json", dict(repository=REPO, sourceCommit=self.revision,
@@ -175,6 +176,20 @@ else:
         retry = self.collect()
         self.assertEqual(retry.returncode, 0, retry.stderr)
         self.assertEqual((self.candidate / package.name).read_bytes(), original)
+
+    def test_mislabeled_vsix_is_rejected_even_with_a_matching_checksum(self):
+        arm, = self.archive.glob("*/*-darwin-arm64.vsix")
+        intel, = self.archive.glob("*/*-darwin-x64.vsix")
+        arm.write_bytes(intel.read_bytes())
+        metadata = arm.parent / "build-info.json"
+        info = json.loads(metadata.read_text())
+        artifact = next(a for a in info["artifacts"] if a["filename"] == arm.name)
+        artifact["sha256"] = hashlib.sha256(arm.read_bytes()).hexdigest()
+        write_json(metadata, info)
+        result = self.collect()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("VSIX identity mismatch for " + arm.name, result.stderr)
+        self.assertFalse(self.candidate.exists())
 
     def test_existing_candidate_is_preserved(self):
         self.candidate.mkdir(parents=True)

@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import zipfile
 from pathlib import Path
+from xml.etree import ElementTree
 
 TARGETS = ["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64"]
 
@@ -27,6 +28,19 @@ def verify_runtime_source(lock):
     inputs = ["runtime", "scripts/build-docker-runtime.sh", "scripts/prepare-harness.py", "LICENSE"]
     changes = subprocess.check_output(["git", "diff", "--name-only", source, "HEAD", "--", *inputs], text=True)
     require(not changes, f"Rebuild and pin the runtime for changed build inputs: {changes}")
+
+
+def verify_vsix(file, target, manifest, lock):
+    with zipfile.ZipFile(file) as archive:
+        require(json.loads(archive.read("extension/runtime-lock.json")) == lock, "Packaged runtime lock mismatch")
+        require(json.loads(archive.read("extension/package.json")) == manifest, "Packaged manifest mismatch")
+        document = ElementTree.fromstring(archive.read("extension.vsixmanifest"))
+    namespace = {"v": "http://schemas.microsoft.com/developer/vsx-schema/2011"}
+    identities = document.findall("v:Metadata/v:Identity", namespace)
+    expected = {"TargetPlatform": target, "Id": manifest["name"],
+                "Version": manifest["version"], "Publisher": manifest["publisher"]}
+    require(len(identities) == 1 and all(identities[0].get(key) == value for key, value in expected.items()),
+            f"VSIX identity mismatch for {file.name}")
 
 
 def collect(run_id, destination):
@@ -55,9 +69,7 @@ def collect(run_id, destination):
             digest = hashlib.sha256(file.read_bytes()).hexdigest()
             artifact = dict(target=target, filename=filename, sha256=digest)
             require(artifact in info["artifacts"], f"Wrong checksum for {filename}")
-            with zipfile.ZipFile(file) as archive:
-                require(json.loads(archive.read("extension/runtime-lock.json")) == lock, "Packaged runtime lock mismatch")
-                require(json.loads(archive.read("extension/package.json")) == manifest, "Packaged manifest mismatch")
+            verify_vsix(file, target, manifest, lock)
             file.rename(destination / filename)
             artifacts.append(artifact)
     demo = destination / "eureka-lean-core-demo.zip"
