@@ -99,11 +99,13 @@ test('the sidebar and editor keep separate history searches and compose the same
   await sidebar.next(m => m.type === 'state' && m.history.total === 2, 0);
   await command('openDashboard');
   const editorSince = editor.states.length, sideSince = sidebar.states.length;
-  sidebar.receive({ type: 'historyQuery', query: 'algebra', project: '', status: 'all', sort: 'oldest', page: 0 });
+  sidebar.receive({ type: 'historyQuery', query: 'algebra', project: '', status: 'all', sort: 'oldest', page: 0, requestId: 1 });
   const filtered = await sidebar.next(m => m.history?.matched === 1, sideSince);
   assert.equal(filtered.history.items[0].title, 'Algebra');
+  assert.equal(filtered.history.requestId, 1);
   const unfiltered = await editor.next(m => m.history?.total === 2, editorSince);
   assert.equal(unfiltered.history.matched, 2);
+  assert.equal(unfiltered.history.requestId, 0);
   sidebar.receive({ type: 'composeWorkflow', workflow: 'learn' });
   for (const reader of [editor, sidebar]) {
     await reader.next(m => m.type === 'composeWorkflow' && m.workflow === 'learn', 0);

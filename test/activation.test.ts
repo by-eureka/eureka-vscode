@@ -2,10 +2,11 @@ import * as assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
 import type { InputBoxOptions } from 'vscode';
 import type { HistoryRun } from '../src/runHistory';
-import { rememberRunDeletion } from '../src/runHistory';
+import { defaultHistoryFilter, rememberRunDeletion } from '../src/runHistory';
 import * as host from './fixtures/activationHost';
 
 import { activate, deactivate, profile } from './fixtures/testExtension';
@@ -58,6 +59,63 @@ test('reopening a profile reconciles interrupted runs, deleted entries and recov
     assert.deepEqual(state.get('runs'), [recovered, { ...active, status: 'controller unavailable' }]);
     assert.equal(host.channels.length, 0);
   }
+});
+
+test('the extension posts the latest history page after an earlier state finishes posting', async t => {
+  const { context, state, storage } = await profile(t);
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const configuration = host.workspace.getConfiguration('eureka');
+  t.mock.method(host.workspace, 'getConfiguration', () => ({ ...configuration,
+    get: (key: string, fallback?: unknown) => key === 'baseUrl' ? 'http://127.0.0.1:1' :
+      key === 'noBearerAuth' ? true : fallback,
+  }));
+  const runs = Array.from({ length: 125 }, (_, started) => {
+    const id = randomUUID();
+    return { id, directory: path.join(storage, 'runs', id), root: storage, files: ['Proof.lean'],
+      workflow: 'autoprove', started, status: 'completed' };
+  });
+  state.set('runs', runs);
+  const panel = host.window.createWebviewPanel();
+  t.mock.method(host.window, 'createWebviewPanel', () => panel);
+  let receive!: (message: unknown) => void;
+  t.mock.method(panel.webview, 'onDidReceiveMessage', (listener: typeof receive) => {
+    receive = listener;
+    return host.resource();
+  });
+  let release!: () => void;
+  const posting = new Promise<void>(resolve => { release = resolve; });
+  const histories: { requestId: number; filter: { page: number }; items: { id: string }[] }[] = [];
+  const errors: string[] = [];
+  t.mock.method(panel.webview, 'postMessage', async (message: { type: string; history: typeof histories[number]; message: string }) => {
+    if (message.type === 'state') {
+      histories.push(message.history);
+      if (histories.length === 1) await posting;
+    }
+    if (message.type === 'error') errors.push(message.message);
+    return true;
+  });
+  activate(context);
+  await host.handlers.get('eureka.openDashboard')!();
+  const page = (page: number, requestId: number) => ({ type: 'historyQuery', ...defaultHistoryFilter(), page, requestId });
+  try {
+    receive(page(1, 1));
+    await t.waitFor(() => assert.ok(histories.length || errors.length));
+    assert.deepEqual(errors, []);
+    assert.equal(histories[0].filter.page, 1);
+    receive(page(0, 2));
+    receive(page(99, 3));
+    await setImmediate();
+  } finally { release(); }
+  await t.waitFor(() => assert.equal(histories.length, 2));
+  assert.deepEqual(histories.map(h => [h.requestId, h.filter.page, h.items[0]?.id]),
+    [[1, 1, runs[74].id], [3, 2, runs[24].id]]);
+  receive({ ...page(0, 4), requestId: 'invalid' });
+  await t.waitFor(() => assert.deepEqual(errors, ['Invalid run history request.']));
+  assert.equal(histories.length, 2);
+  receive({ type: 'ready' });
+  await t.waitFor(() => assert.equal(histories.length, 3));
+  assert.equal(histories[2].requestId, 0);
+  assert.equal(histories[2].filter.page, 0);
 });
 
 type PickItems = Parameters<typeof host.window.showQuickPick>[0];

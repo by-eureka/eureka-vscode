@@ -316,11 +316,39 @@ test('run browser pages a large history and routes bulk deletion, pins and renam
   doc.querySelector<HTMLInputElement>('#history-select-page')!.click();
   doc.querySelector<HTMLButtonElement>('#history-delete-selected')!.click(); assert.equal(messages.at(-1).type, 'deleteRuns'); assert.equal(messages.at(-1).ids.length, 49); assert.ok(!messages.at(-1).ids.includes('run-1498'));
   doc.querySelector<HTMLButtonElement>('#history-next')!.click(); assert.equal(messages.at(-1).type, 'historyQuery'); assert.equal(messages.at(-1).page, 1);
-  state.history = historyPage(runs, { ...defaultHistoryFilter(), page: 1 }, new Set()); post(state);
+  state.history = { ...historyPage(runs, { ...defaultHistoryFilter(), page: 1 }, new Set()), requestId: messages.at(-1).requestId }; post(state);
   assert.equal(doc.querySelectorAll('.history-row').length, 50); assert.equal(doc.getElementById('history-selection-count')!.textContent, '49 selected');
   post({ type: 'historyDeleted', ids: ['run-1499'] }); assert.equal(doc.getElementById('history-selection-count')!.textContent, '48 selected');
   dom.window.close();
 });
+test('a delayed history snapshot cannot reset a newer page request', async t => {
+  const { historyPage, defaultHistoryFilter } = await import('../src/runHistory');
+  const { dom, messages, post } = harness('runs'), state = workbenchState(1);
+  t.after(() => dom.window.close());
+  const runs = Array.from({ length: 125 }, (_, i) => ({ id: `r-${i}`, directory: '/storage',
+    files: ['Demo.lean'], workflow: 'autoprove', started: i, status: 'completed' }));
+  const page = (index: number, requestId = 0) =>
+    ({ ...historyPage(runs, { ...defaultHistoryFilter(), page: index }, new Set()), requestId });
+  const next = dom.window.document.querySelector<HTMLButtonElement>('#history-next')!;
+  const first = () => dom.window.document.querySelector<HTMLElement>('.history-row')?.dataset.runId;
+  state.history = page(0); post(state);
+  next.click();
+  const requested = messages.at(-1);
+  state.history = page(1, requested.requestId); post(state);
+  assert.equal(first(), 'r-74');
+  state.history = page(0); post(state);
+  assert.equal(first(), 'r-74');
+  dom.window.document.querySelector<HTMLInputElement>('#history-select-page')!.click();
+  dom.window.document.querySelector<HTMLButtonElement>('#history-delete-selected')!.click();
+  assert.equal(messages.at(-1).ids[0], 'r-74');
+  next.click();
+  const latest = messages.at(-1);
+  assert.equal(latest.page, 2);
+  assert.ok(latest.requestId > requested.requestId);
+  state.history = page(2, latest.requestId); post(state);
+  assert.equal(first(), 'r-24');
+});
+
 test('history search filters the full collection and background updates preserve focus, scroll and draft', async () => {
   const { historyPage, defaultHistoryFilter } = await import('../src/runHistory');
   const { dom, messages, post } = harness('runs'), state = workbenchState(1), doc = dom.window.document;
@@ -330,12 +358,12 @@ test('history search filters the full collection and background updates preserve
   const search = doc.getElementById('history-search') as HTMLInputElement;
   search.value = 'spec_12'; search.focus(); search.dispatchEvent(new dom.window.Event('input'));
   await new Promise(resolve => setTimeout(resolve, 180)); assert.equal(messages.at(-1).query, 'spec_12'); assert.equal(messages.at(-1).page, 0);
-  state.history = historyPage(runs, { ...defaultHistoryFilter(), query: search.value }, new Set()); post(state);
+  state.history = { ...historyPage(runs, { ...defaultHistoryFilter(), query: search.value }, new Set()), requestId: messages.at(-1).requestId }; post(state);
   const scroll = doc.getElementById('history-scroll')!; scroll.scrollTop = 200;
   state.events++; post(state); assert.equal(doc.activeElement, search); assert.equal(scroll.scrollTop, 200); assert.equal(prompt.value, 'Keep this draft');
   const filter = doc.getElementById('history-status') as HTMLSelectElement; filter.value = 'failed'; filter.dispatchEvent(new dom.window.Event('change'));
   assert.equal(messages.at(-1).status, 'failed');
-  state.history = historyPage(runs, { ...defaultHistoryFilter(), query: search.value, status: 'failed' }, new Set()); post(state);
+  state.history = { ...historyPage(runs, { ...defaultHistoryFilter(), query: search.value, status: 'failed' }, new Set()), requestId: messages.at(-1).requestId }; post(state);
   assert.equal(doc.getElementById('history-empty')!.hidden, false); assert.equal(doc.getElementById('history-empty-title')!.textContent, 'No matching runs');
   dom.window.close();
 });
@@ -390,7 +418,7 @@ test('dashboard shortcuts close the action menu and route setup and history comm
   doc.getElementById('home-active')!.click();
   assert.equal(doc.getElementById('runs-view')!.hidden, false);
   assert.deepEqual(structuredClone(messages.at(-1)), {
-    type: 'historyQuery', query: '', status: 'active', project: '', sort: 'newest', page: 0,
+    type: 'historyQuery', query: '', status: 'active', project: '', sort: 'newest', page: 0, requestId: 1,
   });
   doc.getElementById('history-switch')!.click();
   assert.deepEqual(structuredClone(messages.at(-1)), { type: 'command', command: 'switchRun' });
