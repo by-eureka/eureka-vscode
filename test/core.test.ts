@@ -257,6 +257,32 @@ test('controller runs argv literally and SIGTERM lets it save its candidate and 
   assert.equal(preview.text, 'visible thought'); assert.equal(preview.kind, 'provider-visible reasoning');
  });
 
+test('retrying a provider request resumes the same turn and separates its live text', async t => {
+  const root = await temp(t), capture = path.join(root, 'stream-0001.jsonl');
+  const reader = new TraceReader('unused');
+  const agent = () => reader.agents.get('a')!;
+  const delta = (n: number, text: string) => JSON.stringify({ try: n, data: { type: 'response.output_text.delta', delta: text } }) + '\n';
+  reader.consume(event('model_start', { turn: 1, request: 'request-0001.json' }));
+  await fs.writeFile(capture, delta(1, 'Old answer'));
+  assert.equal((await streamPreview(capture)).text, 'Old answer');
+  reader.consume(event('request_retry', { try: 1 }));
+  assert.equal(agent().phase, 'retrying model request');
+  reader.consume(event('request_start', { try: 2 }));
+  assert.equal(agent().phase, 'waiting for model');
+  assert.equal(agent().turns, 1);
+  assert.equal((await streamPreview(capture, agent().requestTry)).text, '');
+  await fs.appendFile(capture, JSON.stringify({ try: 2, event: 'request' }) + '\n');
+  assert.equal((await streamPreview(capture)).text, '');
+  await fs.appendFile(capture, delta(2, 'New answer'));
+  assert.equal((await streamPreview(capture, agent().requestTry)).text, 'New answer');
+  reader.consume(event('compaction_start'));
+  reader.consume(event('request_retry', { try: 1 }));
+  reader.consume(event('request_start', { try: 2 }));
+  assert.equal(agent().phase, 'compacting context');
+  reader.consume(event('model_start', { turn: 1, request: 'request-0002.json' }));
+  assert.equal(agent().requestTry, 1);
+});
+
 test('a long Lean batch retains verdict counts, shortened diagnostics and the full disk record', async t => {
   const root = await temp(t), file = path.join(root, 'trace.jsonl');
   const rows = [

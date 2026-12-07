@@ -1089,10 +1089,10 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
       const turns = groupTurns(reader.visibleEvents).filter(tr => this.agentFilter === 'all' || tr.attempt === this.agentFilter);
       const traceAgents = [...reader.agents.values()];
       const reviewable = !!run.root && run.files.length > 0 && !this.processes.has(run.id) && traceAgents.some(hasReviewCandidate);
-      const agents = await Promise.all(traceAgents.map(async ({ artifacts: _artifacts, request, response: _response, candidate: _candidate, ...a }) => {
+      const agents = await Promise.all(traceAgents.map(async ({ artifacts: _artifacts, request, requestTry, response: _response, candidate: _candidate, ...a }) => {
         let stream;
         if (a.phase === 'waiting for model' && typeof request === 'string') {
-          try { stream = await streamPreview(await containedFile(run.directory, request.replace(/request-(\d+)\.json$/, 'stream-$1.jsonl'))); }
+          try { stream = await streamPreview(await containedFile(run.directory, request.replace(/request-(\d+)\.json$/, 'stream-$1.jsonl')), requestTry); }
           catch { /* A stream may not exist yet or may be outside an imported run. */ }
         }
         return { ...a, stream, hasCandidate: !!_candidate };
