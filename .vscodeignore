@@ -21,6 +21,7 @@ runtime/**
 !runtime/harness.patch
 scripts/ci-bubblewrap.sh
 scripts/build-docker-runtime.sh
+scripts/prepare-docker-runtime.sh
 scripts/release/**
 coverage/**
 .c8rc.json
