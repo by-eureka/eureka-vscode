@@ -5,7 +5,7 @@ const os = require('node:os');
 const { randomUUID } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { workflows, isWorkflow } = require('../dist/src/workflows');
-const { normalizeEvent } = require('../dist/src/trace');
+const { normalizeEvent, streamPreview } = require('../dist/src/trace');
 const { buildInvocation } = require('../dist/src/invocation');
 
 const root = process.argv[2];
@@ -50,3 +50,10 @@ for (const name of Object.keys(contract.workflows)) {
   }
 }
 assert.equal(isWorkflow('retired-workflow'), false);
+
+
+// This capture is produced by the Rust provider retry test.
+const capture = path.join(root, 'harness/contracts/v1/retried-stream.jsonl');
+streamPreview(capture).then(preview => {
+  assert.deepEqual(preview, { kind: 'output text', text: 'Use λ.', bytes: fs.statSync(capture).size });
+}).catch(error => { console.error(error); process.exitCode = 1; });

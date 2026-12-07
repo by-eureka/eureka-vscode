@@ -4,7 +4,7 @@ import * as fs from 'node:fs/promises';
 
 export type Data = Record<string, any>;
 export interface TraceEvent { seq: number; ts: number; attempt: string; event: string; turn?: number; data: Data; offset: number; length: number }
-export interface Agent { id: string; label: string; role: string; status: string; phase: string; turns: number; usage: Usage; parent?: string; artifacts?: string; request?: string; response?: string; candidate?: string; note?: string }
+export interface Agent { id: string; label: string; role: string; status: string; phase: string; turns: number; usage: Usage; parent?: string; artifacts?: string; request?: string; requestTry?: number; response?: string; candidate?: string; note?: string }
 export type Usage = { input_tokens: number; cached_input_tokens: number; output_tokens: number; reasoning_tokens: number };
 export const emptyUsage = (): Usage => ({ input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, reasoning_tokens: 0 });
 const trims: Record<string, number> = { text: 4000, arguments: 6000, output: 6000, detail: 4000, last_message: 2000, note: 6000, error: 2000, reason: 1000 };
@@ -150,7 +150,7 @@ export class TraceReader {
     }
     switch (e.event) {
       case 'attempt_start': agent.label = String(raw.label ?? e.attempt).slice(0, 512); agent.role = String(raw.role ?? '').slice(0, 64); agent.artifacts = typeof raw.artifacts === 'string' ? raw.artifacts.slice(0, 4096) : undefined; break;
-      case 'model_start': agent.phase = 'waiting for model'; agent.request = typeof raw.request === 'string' ? raw.request.slice(0, 4096) : undefined; agent.turns = Math.max(agent.turns, count(raw.turn)); break;
+      case 'model_start': agent.requestTry = 1; agent.phase = 'waiting for model'; agent.request = typeof raw.request === 'string' ? raw.request.slice(0, 4096) : undefined; agent.turns = Math.max(agent.turns, count(raw.turn)); break;
       case 'model': case 'compaction_model':
         addUsage(agent.usage, raw.usage); addUsage(this.usage, raw.usage); agent.phase = 'deciding'; agent.response = typeof raw.response === 'string' ? raw.response.slice(0, 4096) : undefined;
         if (e.event === 'model') agent.turns = Math.max(agent.turns, count(raw.turn));
@@ -159,7 +159,15 @@ export class TraceReader {
       case 'tool': agent.phase = 'working'; break;
       case 'verification_start': agent.phase = 'independent Lean verification'; agent.status = 'verifying'; break;
       case 'compaction_start': agent.phase = 'compacting context'; break;
-      case 'request_retry': agent.phase = 'retrying model request'; break;
+      case 'request_start':
+        if (agent.phase === 'waiting for model' || agent.phase === 'retrying model request') {
+          agent.phase = 'waiting for model';
+          if (Number.isSafeInteger(raw.try) && raw.try > 0) agent.requestTry = raw.try;
+        }
+        break;
+      case 'request_retry':
+        if (agent.phase !== 'compacting context') agent.phase = 'retrying model request';
+        break;
       case 'agent_error': agent.phase = 'error'; break;
       case 'attempt_end': agent.status = String(raw.status ?? raw.verdict ?? 'finished').slice(0, 128); agent.phase = agent.status; agent.candidate = typeof raw.candidate === 'string' ? raw.candidate.slice(0, 4096) : undefined; agent.note = typeof raw.note === 'string' ? raw.note.slice(0, 6000) : undefined; break;
     }
@@ -279,7 +287,7 @@ export function groupTurns(events: TraceEvent[]): Turn[] {
 }
 
 /** Tail provider-visible streaming deltas using eureka-web's stream_activity format. */
-export async function streamPreview(file: string): Promise<{ kind: string; text: string; bytes: number }> {
+export async function streamPreview(file: string, currentTry = 1): Promise<{ kind: string; text: string; bytes: number }> {
   const handle = await fs.open(file, 'r');
   try {
     const size = (await handle.stat()).size;
@@ -288,7 +296,11 @@ export async function streamPreview(file: string): Promise<{ kind: string; text:
     let text = '', kind = '';
     for (const line of lines) {
       try {
-        const row = JSON.parse(line), data = typeof row.data === 'string' ? JSON.parse(row.data) : row.data;
+        const row = JSON.parse(line);
+        const number = row.try ?? 1;
+        if (!Number.isSafeInteger(number) || number < currentTry) continue;
+        if (number > currentTry) { currentTry = number; text = ''; kind = ''; }
+        const data = typeof row.data === 'string' ? JSON.parse(row.data) : row.data;
         if (typeof data?.type !== 'string') continue;
         if (data.type.endsWith('.delta')) kind = data.type;
         if (['response.reasoning_text.delta', 'response.reasoning_summary_text.delta', 'response.output_text.delta'].includes(data.type) && typeof data.delta === 'string') text += data.delta;

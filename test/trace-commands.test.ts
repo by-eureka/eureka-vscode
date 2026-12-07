@@ -141,6 +141,32 @@ test('a workspace run exposes a review only after a lead attempt saves a candida
   assert.equal(reported.run.reviewable, true);
 });
 
+test('the open dashboard follows the active provider try while the capture file catches up', async t => {
+  const { context, storage, state } = await profile(t);
+  const id = randomUUID(), directory = path.join(storage, 'runs', id);
+  await fs.mkdir(directory, { recursive: true });
+  const trace = path.join(directory, 'trace.jsonl'), capture = path.join(directory, 'stream-0001.jsonl');
+  const delta = (n: number, text: string) => lines([{ event: 'sse', try: n, data: { type: 'response.output_text.delta', delta: text } }]);
+  await fs.writeFile(trace, lines([{ event: 'model_start', turn: 1, request: path.join(directory, 'request-0001.json') }]));
+  await fs.writeFile(capture, delta(1, 'First attempt'));
+  state.set('runs', [{ id, directory, files: [], workflow: 'autoprove', started: 1, status: 'unfinished' }]);
+  const view = dashboard(t);
+  activate(context); await command('openDashboard');
+  view.receive({ type: 'select', id });
+  await view.next(m => m.selected === id && m.agents?.[0]?.stream?.text === 'First attempt', 0);
+
+  await fs.appendFile(trace, lines([{ event: 'request_retry', try: 1 }, { event: 'request_start', try: 2 }]));
+  let since = view.states.length;
+  view.receive({ type: 'ready' });
+  await view.next(m => m.selected === id && m.agents?.[0]?.stream?.text === '', since);
+
+  await fs.appendFile(capture, delta(2, 'Retried answer'));
+  since = view.states.length;
+  view.receive({ type: 'ready' });
+  const resumed = await view.next(m => m.selected === id && m.agents?.[0]?.stream?.text === 'Retried answer', since);
+  assert.equal(resumed.agents[0].turns, 1);
+});
+
 test('imports identify each trace by its selected file, retain metadata and reset the agent filter', async t => {
   const { context, storage, state } = await profile(t);
   const reader = dashboard(t);
