@@ -7,7 +7,7 @@ import { once } from 'node:events';
 import { buildInvocation, controllerEnv, endpoint, keyId, RunSettings } from '../src/invocation';
 import { launchController } from '../src/controller';
 import { containedFile, relativeLeanPath } from '../src/paths';
-import { ProjectSpec, snapshotProject, projectSpec } from '../src/project';
+import { leanFiles, ProjectSpec, snapshotProject, projectSpec } from '../src/project';
 import { groupTurns, reasoningText, streamPreview, toolSummary, TRACE_LIMITS, TraceReader } from '../src/trace';
 
 async function temp(t: { after: (f: () => Promise<void>) => void }) {
@@ -151,6 +151,77 @@ test('a Lake DSL snapshot imports all proof files and leaves the original build 
   await assert.rejects(snapshotProject(source, path.join(root, 'custom'), spec, spec.files), /custom srcDir/);
   await fs.unlink(lake);
   await assert.rejects(snapshotProject(source, path.join(root, 'no-lake'), spec, spec.files), /Missing lakefile/);
+});
+
+test('a definitions-only scope loads from the selected project and requires distinct verifier modules', async t => {
+  const root = await temp(t), source = path.join(root, 'source');
+  await project(source);
+  const config = path.join(source, 'config.json');
+  const definitions = { ...spec.verification, theorem_names: [], definition_names: ['base'] };
+  await fs.writeFile(config, JSON.stringify(definitions));
+  assert.deepEqual(await projectSpec(source, root), {
+    files: ['Proofs/Solution.lean'], prepared: true, verification: definitions,
+  });
+  await assert.rejects(projectSpec(source, path.join(root, 'other-project')), /outside the workspace/);
+  for (const invalid of [
+    { ...definitions, definition_names: [] },
+    { ...definitions, solution_module: definitions.challenge_module },
+  ]) {
+    await fs.writeFile(config, JSON.stringify(invalid));
+    await assert.rejects(projectSpec(source), /Invalid verification configuration/);
+  }
+});
+
+test('source discovery skips generated files and detects a conflict with the automatic verifier library', async t => {
+  const root = await temp(t), source = path.join(root, 'source');
+  await project(source);
+  for (const dir of ['.lake', 'runs', 'lean-packages-dev']) {
+    await fs.mkdir(path.join(source, dir));
+    await fs.writeFile(path.join(source, dir, 'Stale.lean'), 'example : True := trivial\n');
+  }
+  assert.deepEqual(await leanFiles(source), ['Demo/Basic.lean', 'Demo/Main.lean']);
+  const reserved = path.join(source, 'EurekaVSCode');
+  await fs.mkdir(reserved);
+  await fs.writeFile(path.join(reserved, 'Challenge.lean'), 'def original := 1\n');
+  await assert.rejects(snapshotProject(source, path.join(root, 'automatic'), spec, spec.files), /reserved/);
+  assert.equal(await fs.readFile(path.join(reserved, 'Challenge.lean'), 'utf8'), 'def original := 1\n');
+});
+
+test('prepared snapshots require both verifier modules and keep generated edits in the selected scope', async t => {
+  const root = await temp(t), source = path.join(root, 'source');
+  await project(source);
+  const prepared = { ...spec, prepared: true, verification: {
+    ...spec.verification, challenge_module: 'Demo.Basic', solution_module: 'Demo.Main',
+  } };
+  const snapshot = (name: string, files: string[], generated?: Record<string, string>) =>
+    snapshotProject(source, path.join(root, name), prepared, files, generated);
+  await assert.rejects(snapshot('challenge', ['Demo/Basic.lean']), /trusted challenge/);
+  await assert.rejects(snapshot('generated', ['Demo/Main.lean'], { 'Draft.lean': 'def draft := 1' }),
+    /outside the editable scope/);
+  await snapshot('complete', ['Demo/Main.lean']);
+  assert.deepEqual((await projectSpec(path.join(root, 'complete')))?.verification, prepared.verification);
+  await fs.unlink(path.join(source, 'Demo/Basic.lean'));
+  await assert.rejects(snapshot('missing-module', ['Demo/Main.lean']), /Missing module Demo\.Basic/);
+});
+
+test('the snapshot source allowance includes all copied files and accepts exactly 64 MiB', async t => {
+  const root = await temp(t), source = path.join(root, 'source'), dest = path.join(root, 'snapshot');
+  await project(source);
+  const inputs = ['lean-toolchain', 'lake-manifest.json', 'lakefile.toml', ...spec.files];
+  let inputBytes = 0;
+  for (const file of inputs) inputBytes += (await fs.stat(path.join(source, file))).size;
+  const chunk = 4 * 1024 * 1024;
+  const first = path.join(source, 'Part0.lean');
+  await fs.writeFile(first, Buffer.alloc(chunk, ' '));
+  for (let i = 1; i < 15; i++) await fs.link(first, path.join(source, `Part${i}.lean`));
+  const last = path.join(source, 'Last.lean');
+  await fs.writeFile(last, Buffer.alloc(chunk - inputBytes, ' '));
+  await snapshotProject(source, dest, spec, spec.files);
+  assert.deepEqual((await projectSpec(dest))?.files, spec.files);
+  await fs.rm(dest, { recursive: true });
+  await fs.appendFile(last, ' ');
+  await assert.rejects(snapshotProject(source, dest, spec, spec.files), /snapshot exceeds source limits/);
+  await assert.rejects(fs.access(path.join(dest, 'config.json')), { code: 'ENOENT' });
 });
 
 test('old toolchains and symlink sources/artifacts fail closed', async t => {
