@@ -43,3 +43,19 @@ test('an uncomputed diff has unknown counts while a clipped diff keeps its exact
   assert.equal(review.selected?.removed, null);
   assert.equal(JSON.stringify(review).includes('-- added line'), false);
 });
+
+test('the preview marks which side of a final-line edit lacks a newline', () => {
+  const line = 'theorem demo : True := trivial';
+  for (const [before, after, unterminated] of [
+    [line, `${line}\n`, 'remove'],
+    [`${line}\n`, line, 'add'],
+  ]) {
+    const diff = reviewDiff(before, after);
+    assert.deepEqual([diff.added, diff.removed], [1, 1]);
+    assert.deepEqual(diff.rows.filter(row => row.noFinalNewline).map(row => row.kind), [unterminated]);
+    assert.deepEqual(diff.rows.map(row => row.text), [line, line]);
+  }
+  const diff = reviewDiff('before\noriginal', 'after\nreplacement');
+  assert.deepEqual(diff.rows.filter(row => row.noFinalNewline).map(row => row.text), ['original', 'replacement']);
+  assert.equal(reviewDiff(line, line).rows.some(row => row.noFinalNewline), false);
+});

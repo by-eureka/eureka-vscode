@@ -452,7 +452,10 @@
     text('diff-filename', f.file); text('diff-stats', reviewCounts(f));
     const rows = $('diff-lines'); rows.replaceChildren();
     for (const line of f.rows || []) {
-      const row = el('tr', null, `diff-${line.kind}`); row.append(el('td', line.oldLine ?? '', 'line-number'), el('td', line.newLine ?? '', 'line-number'), el('td', line.kind === 'add' ? '+' : line.kind === 'remove' ? '−' : '', 'line-sign'), el('td', line.text, 'line-text')); rows.append(row);
+      const row = el('tr', null, `diff-${line.kind}`), code = el('td', line.text, 'line-text');
+      if (line.noFinalNewline) code.append(el('span', 'No newline at end of file', 'line-ending-note'));
+      row.append(el('td', line.oldLine ?? '', 'line-number'), el('td', line.newLine ?? '', 'line-number'), el('td', line.kind === 'add' ? '+' : line.kind === 'remove' ? '−' : '', 'line-sign'), code);
+      rows.append(row);
     }
     $('diff-note').hidden = !f.truncated; text('diff-note', 'This preview is abbreviated. Full comparison opens read-only plaintext snapshots.');
     $('review-error').hidden = !review.error; text('review-error', review.error || '');

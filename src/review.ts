@@ -2,7 +2,7 @@ import { diffLines } from 'diff';
 import { CandidateSource, sourceHash } from './candidate';
 
 export type ReviewStatus = 'pending' | 'accepted' | 'unsaved' | 'conflict' | 'unchanged';
-export interface DiffRow { kind: 'context' | 'add' | 'remove' | 'gap'; text: string; oldLine?: number; newLine?: number; omitted?: number }
+export interface DiffRow { kind: 'context' | 'add' | 'remove' | 'gap'; text: string; oldLine?: number; newLine?: number; omitted?: number; noFinalNewline?: true }
 export interface ReviewFile extends CandidateSource {
   original: string; before: string; baseline: string; status: ReviewStatus; acceptedHere?: boolean; isNew?: boolean;
   added: number | null; removed: number | null; rows: DiffRow[]; truncated: boolean;
@@ -31,10 +31,16 @@ export function reviewDiff(before: string, after: string): Pick<ReviewFile, 'add
   if (!changes) return { added: null, removed: null, rows: [{ kind: 'gap', text: 'This change is too large for the inline preview. Open the full read-only comparison.' }], truncated: true };
   for (let index = 0; index < changes.length; index++) {
     const change = changes[index];
-    const lines = change.value.split('\n'); if (lines.at(-1) === '') lines.pop();
+    const lines = change.value.split('\n');
+    const terminated = lines.at(-1) === '';
+    if (terminated) lines.pop();
     if (change.added || change.removed) {
       if (change.added) added += lines.length; else removed += lines.length;
-      for (const text of lines) addRow({ kind: change.added ? 'add' : 'remove', text, oldLine: change.removed ? oldLine++ : undefined, newLine: change.added ? newLine++ : undefined });
+      for (const [line, text] of lines.entries()) {
+        const row: DiffRow = { kind: change.added ? 'add' : 'remove', text, oldLine: change.removed ? oldLine++ : undefined, newLine: change.added ? newLine++ : undefined };
+        if (!terminated && line === lines.length - 1) row.noFinalNewline = true;
+        addRow(row);
+      }
     } else if (lines.length > 8) {
       const leading = index === 0 ? 0 : 3, trailing = index === changes.length - 1 ? 0 : 3;
       for (let n = 0; n < leading; n++) addRow({ kind: 'context', text: lines[n], oldLine: oldLine++, newLine: newLine++ });
