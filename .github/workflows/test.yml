@@ -3,6 +3,10 @@ on:
   pull_request:
   push:
     branches: [dev]
+concurrency:
+  group: extension-tests-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 jobs:
@@ -134,6 +138,8 @@ jobs:
           retention-days: 30
   docker-runtime:
     runs-on: ubuntu-24.04
+    env:
+      IMAGE: eureka-vscode-runtime:ci-core
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -141,14 +147,37 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-      - name: Build and exercise the containerized controller and verifier
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Prepare the pinned runtime source
+        id: runtime-source
+        run: |
+          source_dir="$RUNNER_TEMP/extension-runtime"
+          bash scripts/prepare-docker-runtime.sh "$source_dir"
+          echo "path=$source_dir" >> "$GITHUB_OUTPUT"
+          echo "beam=$(git -C "$source_dir" rev-parse HEAD:lean-beam)" >> "$GITHUB_OUTPUT"
+      - name: Build the containerized controller and verifier
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ steps.runtime-source.outputs.path }}
+          file: ${{ steps.runtime-source.outputs.path }}/harness/deploy/runtime.Dockerfile
+          target: core
+          tags: ${{ env.IMAGE }}
+          build-args: |
+            BEAM_REV=${{ steps.runtime-source.outputs.beam }}
+            EUREKA_REVISION=${{ github.sha }}
+          cache-from: type=gha,scope=extension-core-amd64,timeout=90s
+          # Share the cache from dev. PRs can read it without exporting another large copy.
+          cache-to: ${{ github.event_name == 'push' && 'type=gha,scope=extension-core-amd64,mode=max,timeout=90s,ignore-error=true' || '' }}
+          load: true
+      - name: Exercise the installed extension against the built runtime
         env:
-          IMAGE: eureka-vscode-runtime:ci-core
-          EUREKA_TEST_IMAGE: eureka-vscode-runtime:ci-core
+          EUREKA_TEST_IMAGE: ${{ env.IMAGE }}
           EUREKA_TEST_DOCKER_STORAGE: ${{ runner.temp }}/eureka-docker-test
         run: |
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE")" = "$GITHUB_SHA"
           bash scripts/ci-bubblewrap.sh
-          bash scripts/build-docker-runtime.sh core
           npm ci
           npm run package -- linux
           sha256sum --check SHA256SUMS
