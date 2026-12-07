@@ -54,3 +54,17 @@ test('bounded descriptor reads reject symlink components and oversized source fi
   await assert.rejects(readBeneath(path.join(root, 'project'), 'Linked/Secret.lean', 100));
   await assert.rejects(readBeneath(path.join(root, 'project'), 'Safe.lean', 1));
 });
+
+test('reads the exact UTF-8 bytes of a Lean file in a nested module', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'eureka-nested-source-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const relative = path.join('Proofs', 'Arithmetic', 'Lemmas.lean');
+  const artifact = path.join(root, relative);
+  const source = Buffer.from('theorem égalité : 2 = 2 := rfl\n', 'utf8');
+  await fs.mkdir(path.dirname(artifact), { recursive: true });
+  await fs.writeFile(artifact, source);
+
+  assert.deepEqual(await readBeneath(root, relative, source.length), source);
+  assert.equal(await readArtifact(root, artifact, source.length), source.toString('utf8'));
+  await assert.rejects(readArtifact(root, artifact, source.length - 1), /bounded regular file/);
+});

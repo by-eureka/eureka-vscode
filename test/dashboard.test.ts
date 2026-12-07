@@ -364,6 +364,42 @@ test('home workflow drafts preserve existing instructions and untrusted setup co
   dom.window.close();
 });
 
+test('dashboard shortcuts close the action menu and route setup and history commands', t => {
+  const { dom, messages, post } = harness('home');
+  t.after(() => dom.window.close());
+  const doc = dom.window.document;
+  const state = workbenchState(1);
+  state.home = { recent: [{ id: state.selected, title: 'Proof', project: 'Demo', started: 1, active: true }] };
+  post(state);
+
+  for (const [id, command] of [
+    ['home-custom-task', 'newTask'], ['home-model', 'configureModel'],
+    ['home-runtime', 'setup'], ['home-check-setup', 'checkSetup'],
+  ]) {
+    doc.getElementById(id)!.click();
+    assert.deepEqual(structuredClone(messages.at(-1)), { type: 'command', command });
+  }
+  const menu = doc.querySelector<HTMLDetailsElement>('.session-bar details')!;
+  for (const command of ['setup', 'configureModel', 'autoformalizeNotes', 'prepareProject', 'openTrace', 'settings']) {
+    menu.open = true;
+    menu.querySelector<HTMLButtonElement>(`[data-command="${command}"]`)!.click();
+    assert.deepEqual(structuredClone(messages.at(-1)), { type: 'command', command });
+    assert.equal(menu.open, false);
+  }
+
+  doc.getElementById('home-active')!.click();
+  assert.equal(doc.getElementById('runs-view')!.hidden, false);
+  assert.deepEqual(structuredClone(messages.at(-1)), {
+    type: 'historyQuery', query: '', status: 'active', project: '', sort: 'newest', page: 0,
+  });
+  doc.getElementById('history-switch')!.click();
+  assert.deepEqual(structuredClone(messages.at(-1)), { type: 'command', command: 'switchRun' });
+  doc.getElementById('home-brand')!.click();
+  assert.equal(doc.getElementById('home-view')!.hidden, false);
+  doc.getElementById('browse-runs')!.click();
+  assert.equal(doc.activeElement, doc.getElementById('history-search'));
+});
+
 test('trace filters preserve actual tool verdicts, unfinished calls and provider retries', t => {
   const { dom, post, messages } = harness('trace');
   t.after(() => dom.window.close());
@@ -476,6 +512,61 @@ test('trace actions identify the run displayed in the editor and a new task clea
   post({ type: 'detail', runId: state.selected, requestId: detail.requestId, seq: detail.seq, title: 'Old response', text: 'late reply' });
   assert.equal(doc.getElementById('inspector-body')!.textContent, '');
   assert.ok(doc.querySelector('.turn-row'));
+});
+
+test('trace navigation can page and export the selected run without losing its agent filter', t => {
+  const { dom, messages, post } = harness('trace');
+  t.after(() => dom.window.close());
+  const doc = dom.window.document;
+  const state = workbenchState(3);
+  post(state);
+  const filter = doc.querySelector<HTMLSelectElement>('#agent-filter')!;
+  filter.value = state.agents[1].id;
+  filter.dispatchEvent(new dom.window.Event('change'));
+  assert.deepEqual(structuredClone(messages.at(-1)), {
+    type: 'filter', agent: state.agents[1].id, runId: state.selected,
+  });
+
+  state.filter = state.agents[1].id;
+  state.historical = true;
+  post(state);
+  assert.equal(filter.value, state.agents[1].id);
+  for (const [control, type] of [
+    ['previous-page', 'previous'], ['more-turns', 'earlier'], ['return-live', 'live'],
+    ['raw-trace', 'raw'], ['run-log', 'log'], ['show-problems', 'problems'],
+  ]) {
+    const before = messages.length;
+    doc.getElementById(control)!.click();
+    assert.deepEqual(structuredClone(messages.slice(before)), [{ type, runId: state.selected }], control);
+  }
+});
+
+test('the dashboard opens an editor or requests review for the visible tab', t => {
+  const { dom, messages, post } = harness('task');
+  t.after(() => dom.window.close());
+  const doc = dom.window.document;
+  const state = workbenchState(1);
+  post(state);
+  doc.getElementById('expand-editor')!.click();
+  assert.deepEqual(structuredClone(messages.at(-1)), { type: 'openEditor', tab: 'task' });
+  doc.querySelector<HTMLButtonElement>('[data-tab="changes"]')!.click();
+  assert.equal(doc.getElementById('changes-view')!.hidden, false);
+  assert.deepEqual(structuredClone(messages.at(-1)), { type: 'review', runId: state.selected });
+  doc.getElementById('load-review')!.click();
+  assert.deepEqual(structuredClone(messages.at(-1)), { type: 'review', runId: state.selected });
+  doc.getElementById('expand-editor')!.click();
+  assert.deepEqual(structuredClone(messages.at(-1)), { type: 'review', runId: state.selected });
+
+  post({ type: 'scopeMismatch', message: 'Choose a proof file in the current project' });
+  assert.equal(doc.getElementById('error-banner')!.hidden, false);
+  assert.equal(doc.getElementById('error-open-proof')!.hidden, false);
+  doc.getElementById('error-open-proof')!.click();
+  assert.deepEqual(structuredClone(messages.at(-1)), { type: 'command', command: 'openProofFile' });
+  assert.equal(doc.getElementById('error-banner')!.hidden, true);
+  post({ type: 'error', message: 'The run is missing' });
+  assert.equal(doc.getElementById('error-open-proof')!.hidden, true);
+  doc.getElementById('dismiss-error')!.click();
+  assert.equal(doc.getElementById('error-banner')!.hidden, true);
 });
 
 test('review displays exact clipped counts and offers the full comparison when counting exceeds the limit', t => {
