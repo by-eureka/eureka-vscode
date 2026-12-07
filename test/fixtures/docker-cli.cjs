@@ -28,6 +28,7 @@ async function main() {
   if (args.includes('/opt/eureka/preflight.py')) {
     let text = ''; for await (const chunk of process.stdin) text += chunk;
     record(JSON.parse(text));
+    if (settings.preflightExitCode !== undefined) process.exitCode = settings.preflightExitCode;
     if (settings.preflightError) throw new Error(settings.preflightError);
     return;
   }

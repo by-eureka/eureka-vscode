@@ -67,6 +67,7 @@ test('Docker setup reports the failing prerequisite before the sample proof star
     [{ label: '0' }, /Eureka Docker runtime image/], [{ id: 'tag-only' }, /Eureka Docker runtime image/],
     [{ address: 'tcp://host' }, /local Docker engine/], [{ address: 'unix://' + path.join(d.root, 'daemon.json') }, /not a Unix socket/],
     [{ volumeId: 'another-image' }, /belongs to another image/], [{ preflightError: 'toolchain mismatch' }, /toolchain mismatch/],
+    [{ preflightExitCode: 17 }, /Docker runtime check failed \(exit 17\)/],
   ] as const) {
     await d.configure(options);
     await assert.rejects(prepareDockerRuntime('image'), error);
