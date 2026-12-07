@@ -512,6 +512,41 @@ test('keyboard access to the token chart opens the selected model record and its
   assert.equal(messages.at(-1).runId, state.selected);
 });
 
+test('a rejected tool call stays inspectable alongside valid calls and the checked result', t => {
+  const { dom, messages, post } = harness('trace');
+  t.after(() => dom.window.close());
+  const doc = dom.window.document;
+  const state = workbenchState(0);
+  const output = 'ERROR: tool arguments must be a JSON object';
+  const events = [
+    { event: 'model', turn: 1 },
+    { event: 'tool_start', name: 'read_file', call_id: 'bad', arguments: 'null' },
+    { event: 'tool', name: 'read_file', call_id: 'bad', arguments: 'null', output, error: true },
+    { event: 'tool', name: 'read_file', call_id: 'good', arguments: '{"path":"Demo.lean"}', output: '#check Nat' },
+    { event: 'tool', name: 'lean_check', call_id: 'check', output: '[{"command":"#check Nat","success":true}]' },
+  ];
+  state.turns = groupTurns(events.map((event, i) => normalizeEvent(i + 1, { attempt: 'lead', ts_ms: 1000 + i, ...event })));
+  post(state);
+  doc.querySelector<HTMLButtonElement>('.turn-summary')!.click();
+  const rows = [...doc.querySelectorAll<HTMLButtonElement>('.turn-children .tool-row')];
+  assert.deepEqual(rows.map(row => row.querySelector('.tool-name')?.textContent), ['Read file', 'Read file', 'Try Lean commands']);
+  assert.ok(rows[0].querySelector('.activity-dot.warning'));
+  assert.match(rows[2].textContent!, /1\/1 succeeded/);
+
+  rows[0].click();
+  const rejection = messages.at(-1);
+  assert.equal(rejection.kind, 'tool');
+  assert.equal(rejection.seq, 3);
+  assert.deepEqual([...doc.querySelectorAll('#inspector-actions button')].map(button => button.textContent), ['Full record ↗']);
+  post({ type: 'detail', runId: state.selected, requestId: rejection.requestId, seq: rejection.seq, title: 'Read file', text: output });
+  assert.equal(doc.querySelector('.detail-text')?.textContent, output);
+
+  rows[1].click();
+  assert.ok([...doc.querySelectorAll('#inspector-actions button')].some(button => button.textContent === 'Open source ↗'));
+  post({ type: 'navigate', tab: 'task' });
+  assert.equal(doc.querySelector('.success-heading')?.textContent, 'Proof verification passed.');
+});
+
 test('the trace distinguishes a raw Lean reply from a failed command', () => {
   const { dom, post } = harness();
   const state = workbenchState(1), turn = state.turns[0];
