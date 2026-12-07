@@ -10,6 +10,8 @@ List every required declaration, including obligations in imported files. To che
 
 Eureka also reads harness templates with a root `config.json` and optional `proof-files.json`. Automatic snapshots support root-layout Lake projects with TOML or Lean build files. Keep the project's toolchain and manifest. Projects with a custom `srcDir`, external path dependencies or extra build inputs need an explicitly prepared template and a matching runtime.
 
+Automatic snapshots import every configured proof file, even for a single-file run. If a file moves, run **Eureka: Configure Project Proof Targets** to update the list.
+
 ## Choose a file and scope
 
 In **Eureka: Open Home**, choose **Choose proof file…** to find a configured file, including one in a nested Lake project. The project card shows its compiler and whether the active file is a proof target.

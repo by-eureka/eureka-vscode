@@ -76,6 +76,7 @@ export async function snapshotProject(root: string, destination: string, spec: P
   if (!minor || Number(minor) < 35) throw new Error(`This harness requires Lean 4.35+. Project selects ${toolchain}; its toolchain will not be changed.`);
   if (!spec.prepared && await exists(path.join(root, 'EurekaVSCode'))) throw new Error('EurekaVSCode is reserved for generated reference modules.');
   await fs.mkdir(destination, { recursive: true, mode: 0o700 });
+  const missing = new Set(spec.prepared ? files : spec.files);
   let total = 0;
   async function walk(dir: string) {
     for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
@@ -90,6 +91,7 @@ export async function snapshotProject(root: string, destination: string, spec: P
       const dest = path.join(destination, rel);
       await fs.mkdir(path.dirname(dest), { recursive: true, mode: 0o700 });
       await fs.writeFile(dest, bytes, { mode: 0o600, flag: 'wx' });
+      missing.delete(rel.split(path.sep).join('/'));
     }
   }
   await walk(root);
@@ -99,10 +101,9 @@ export async function snapshotProject(root: string, destination: string, spec: P
     const dest = path.join(destination, file);
     await fs.mkdir(path.dirname(dest), { recursive: true, mode: 0o700 });
     await fs.writeFile(dest, text, { mode: 0o600, flag: 'wx' });
+    missing.delete(file);
   }
-  for (const file of files) {
-    if (!(await exists(path.join(destination, file)))) throw new Error(`Missing source: ${file}`);
-  }
+  if (missing.size) throw new Error(`Missing source: ${[...missing].join(', ')}`);
   if (!spec.prepared) {
     const toml = path.join(destination, 'lakefile.toml');
     const lake = await exists(toml) ? toml : path.join(destination, 'lakefile.lean');

@@ -132,6 +132,27 @@ test('project snapshot preserves toolchain and build pins, freezes challenge, an
   assert.ok(!(await fs.readdir(source)).includes('EurekaVSCode'));
   await assert.rejects(snapshotProject(source, path.join(root, 'bad-scope'), spec, ['Elsewhere.lean']), /scope/);
 });
+test('a Lake DSL snapshot imports all proof files and leaves the original build settings intact', async t => {
+  const root = await temp(t), source = path.join(root, 'project'), dest = path.join(root, 'snapshot');
+  await project(source);
+  await fs.unlink(path.join(source, 'lakefile.toml'));
+  const lake = path.join(source, 'lakefile.lean');
+  const original = 'import Lake\nopen Lake DSL\npackage demo\nlean_lib Demo\n';
+  await fs.writeFile(lake, original);
+  await snapshotProject(source, dest, spec, ['Demo/Main.lean']);
+  assert.equal(await fs.readFile(path.join(dest, 'lakefile.lean'), 'utf8'), original + '\nlean_lib EurekaVSCode\n');
+  assert.equal(await fs.readFile(lake, 'utf8'), original);
+  const prepared = await projectSpec(dest);
+  assert.ok(prepared?.prepared);
+  assert.deepEqual(prepared.files, ['Demo/Main.lean']);
+  assert.deepEqual(prepared.verification, spec.verification);
+
+  await fs.writeFile(lake, original + '  srcDir := "src"\n');
+  await assert.rejects(snapshotProject(source, path.join(root, 'custom'), spec, spec.files), /custom srcDir/);
+  await fs.unlink(lake);
+  await assert.rejects(snapshotProject(source, path.join(root, 'no-lake'), spec, spec.files), /Missing lakefile/);
+});
+
 test('old toolchains and symlink sources/artifacts fail closed', async t => {
   const root = await temp(t), source = path.join(root, 'source'); await project(source, 'leanprover/lean4:v4.34.0');
   await assert.rejects(snapshotProject(source, path.join(root, 'old'), spec, spec.files), /4.35/);
