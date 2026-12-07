@@ -42,7 +42,7 @@ jobs:
       - name: Type-check against the current VS Code API
         run: npm run check:current-api
       - run: npm run test:coverage
-      - name: Require full coverage of project snapshots, receipts, controller startup, lemma ranges, reviews, note import and run history
+      - name: Require full unit coverage for project setup, snapshots and proof workflows
         run: >-
           npx --no-install c8 check-coverage --100 --per-file
           --include=src/candidate.ts --include=dist/src/candidate.js
@@ -54,6 +54,8 @@ jobs:
           --include=src/review.ts --include=dist/src/review.js
           --include=src/runHistory.ts --include=dist/src/runHistory.js
           --include=src/project.ts --include=dist/src/project.js
+          --include=src/runtime.ts --include=dist/src/runtime.js
+          --include=src/setup.ts --include=dist/src/setup.js
       - name: Require full line coverage for the trace reader and dashboard
         run: npx --no-install c8 check-coverage --lines 100 --per-file --include=media/dashboard.js --include=src/trace.ts --include=dist/src/trace.js
       - name: Check dashboard branch coverage

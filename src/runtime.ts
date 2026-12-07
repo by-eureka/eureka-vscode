@@ -14,15 +14,35 @@ export function projectRuntime(settings: RunSettings, root: string | undefined, 
   return { ...settings, image: profile.image, packagesPath: profile.packagesPath };
 }
 
+interface LakePackage {
+  name: string;
+  type?: unknown;
+  rev?: unknown;
+}
+
+/** Return the original entries so Docker can verify the package revisions. */
+export function manifestPackages(manifest: unknown): LakePackage[] | string {
+  const entries = (manifest as { packages?: unknown } | null)?.packages;
+  if (!Array.isArray(entries)) return 'lake-manifest.json needs a packages array.';
+  for (const entry of entries) {
+    const name: unknown = entry?.name;
+    if (typeof name !== 'string' || !name || name === '.' || name === '..' || /[\\/\x00-\x1f]/.test(name)) {
+      return 'Invalid package name in lake-manifest.json.';
+    }
+  }
+  return entries;
+}
+
+export async function readManifestPackages(root: string): Promise<LakePackage[]> {
+  const bytes = await readBeneath(root, 'lake-manifest.json', 4 * 1024 * 1024);
+  const packages = manifestPackages(JSON.parse(bytes.toString('utf8')));
+  if (typeof packages === 'string') throw new Error(packages);
+  return packages;
+}
+
 /** Fast, actionable preflight; Rust remains responsible for exact revision and compiler validation. */
 export async function projectPackages(root: string): Promise<string[]> {
-  const manifest = JSON.parse((await readBeneath(root, 'lake-manifest.json', 4 * 1024 * 1024)).toString('utf8'));
-  if (!Array.isArray(manifest.packages)) throw new Error('lake-manifest.json needs a packages array.');
-  return manifest.packages.map((entry: { name?: unknown }) => {
-    const name = entry?.name;
-    if (typeof name !== 'string' || !name || name === '.' || name === '..' || /[\\/\x00-\x1f]/.test(name)) throw new Error('Invalid package name in lake-manifest.json.');
-    return name;
-  });
+  return (await readManifestPackages(root)).map(entry => entry.name);
 }
 
 export async function checkProjectPackages(root: string, settings: RunSettings): Promise<void> {

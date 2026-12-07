@@ -72,8 +72,19 @@ test('Docker setup reports the failing prerequisite before the sample proof star
     await assert.rejects(prepareDockerRuntime('image'), error);
   }
   await d.configure();
-  await fs.writeFile(path.join(d.root, 'lake-manifest.json'), '{}');
-  await assert.rejects(prepareDockerRuntime('image', d.root), /packages array/);
+  const manifest = path.join(d.root, 'lake-manifest.json');
+  const probes = (calls: Call[]) => calls.filter(c => c.args.includes('/opt/eureka/preflight.py')).length;
+  const before = probes(await d.calls());
+  for (const [data, message] of [[{}, /packages array/], [null, /packages array/],
+    [{ packages: [null] }, /Invalid package name/]] as const) {
+    await fs.writeFile(manifest, JSON.stringify(data));
+    await assert.rejects(prepareDockerRuntime('image', d.root), message);
+  }
+  assert.equal(probes(await d.calls()), before);
+  await fs.writeFile(manifest, '{"packages":[]}');
+  await fs.writeFile(path.join(d.root, 'lean-toolchain'), 'leanprover/lean4:v4.35.0');
+  await prepareDockerRuntime('image', d.root);
+  assert.equal(probes(await d.calls()), before + 1);
   assert.ok(!(await d.calls()).some(c => c.args.includes('--init')));
   await dockerAvailable();
 });

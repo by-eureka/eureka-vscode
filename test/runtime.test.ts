@@ -30,3 +30,18 @@ test('missing dependency preflight names the project and selected runtime', asyn
     await assert.rejects(checkProjectPackages(root, settings), /Invalid package name/);
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
+
+test('a repaired Lake manifest can be checked again against the same native runtime', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'eureka-manifest-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, 'lake-manifest.json');
+  const settings = { packagesPath: root } as RunSettings;
+  for (const [data, message] of [[null, /packages array/], [{ packages: {} }, /packages array/],
+    [{ packages: [null] }, /Invalid package name/]] as const) {
+    await fs.writeFile(file, JSON.stringify(data));
+    await assert.rejects(checkProjectPackages(root, settings), message);
+  }
+  await fs.mkdir(path.join(root, 'mathlib'));
+  await fs.writeFile(file, JSON.stringify({ packages: [{ name: 'mathlib' }] }));
+  await checkProjectPackages(root, settings);
+});
