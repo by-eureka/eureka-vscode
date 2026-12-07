@@ -28,7 +28,7 @@ When a lead attempt saves a candidate in a workspace proof run, **Continue from 
 
 ## Find a previous run
 
-Open **Eureka: Browse Runs**. Search tasks, files, models and projects. Filters and date sorting apply across saved history. Use the star to pin a run, the pencil to rename it, or **Eureka: Switch Run** to open a searchable picker.
+Open **Eureka: Browse Runs**. Search tasks, files, models and projects. Filters and date sorting apply across saved history. Use **Next** and **Previous** to page through matches while active runs continue to update. Use the star to pin a run, the pencil to rename it, or **Eureka: Switch Run** to open a searchable picker.
 
 A failed launch can have a run log before it has a trace. Open the log for the controller diagnostic. An unfinished run started and may have saved a candidate.
 

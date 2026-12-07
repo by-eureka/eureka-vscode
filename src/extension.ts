@@ -57,7 +57,8 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
   private agentFilter = 'all';
   private settingUp = false;
   private finishSetupWait?: () => void;
-  private historyFilters = new WeakMap<vscode.Webview, HistoryFilter>();
+  private historyQueries = new WeakMap<vscode.Webview, { filter: HistoryFilter; requestId: number }>();
+  private historyRefreshPending = false;
   private historyReady: Promise<void>;
   private saveQueue: Promise<void> = Promise.resolve();
   private metadataSnapshots = new Map<string, string>();
@@ -710,7 +711,10 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     if (!m || typeof m !== 'object') return;
     // A retained sidebar or editor can send an action before it receives the new selection.
     if (m.runId !== undefined && m.runId !== this.selected) return;
-    if (m.type === 'ready') return this.refresh();
+    if (m.type === 'ready') {
+      if (origin && this.historyQueries.delete(origin)) this.historyRefreshPending = true;
+      return this.refresh();
+    }
     if (m.type === 'openProofFile') {
       if (typeof m.root !== 'string' || typeof m.file !== 'string') throw new Error('Choose a configured proof file.');
       return this.openProofFile(m.root, m.file);
@@ -725,7 +729,13 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     if (m.type === 'select' && typeof m.id === 'string') return this.selectRun(m.id);
     if (m.type === 'historyQuery') {
       if (typeof m.query !== 'string' || m.query.length > 200 || typeof m.project !== 'string' || m.project.length > 4096 || !['all', 'active', 'pinned', 'completed', 'unfinished', 'failed', 'stopped', 'controller unavailable', 'imported'].includes(m.status) || !['newest', 'oldest'].includes(m.sort) || !Number.isSafeInteger(m.page) || m.page < 0) throw new Error('Invalid run history filter.');
-      if (origin) this.historyFilters.set(origin, { query: m.query, project: m.project, status: m.status, sort: m.sort, page: m.page }); return this.refresh();
+      if (!Number.isSafeInteger(m.requestId) || m.requestId <= 0) throw new Error('Invalid run history request.');
+      if (origin) {
+        this.historyQueries.set(origin, { requestId: m.requestId,
+          filter: { query: m.query, project: m.project, status: m.status, sort: m.sort, page: m.page } });
+        this.historyRefreshPending = true;
+      }
+      return this.refresh();
     }
     if (m.type === 'pinRun' && typeof m.id === 'string') { const run = this.runs.find(r => r.id === m.id); if (run) { run.pinned = !run.pinned; await this.saveRuns(); } return this.refresh(); }
     if (m.type === 'renameRun' && typeof m.id === 'string') return this.renameRun(m.id);
@@ -1064,6 +1074,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     if (this.leanEditor() || this.processes.size) this.status.show(); else this.status.hide();
     if ((!this.panel && !this.sidebar) || this.refreshing || this.disposed) return;
     this.refreshing = true;
+    this.historyRefreshPending = false;
     let selected = this.selected;
     try {
       await this.pruneDeletedRuns();
@@ -1073,8 +1084,9 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
         void vscode.commands.executeCommand('setContext', 'eureka.reviewReady', reviewReady);
         const active = new Set(this.processes.keys());
         await Promise.all(this.webviews().map(view => {
-          const history = historyPage(this.runs, this.historyFilters.get(view) ?? defaultHistoryFilter(), active);
-          return view.postMessage({ ...state, history: { ...history, busy: this.deletingRuns } });
+          const query = this.historyQueries.get(view);
+          const history = historyPage(this.runs, query?.filter ?? defaultHistoryFilter(), active);
+          return view.postMessage({ ...state, history: { ...history, requestId: query?.requestId ?? 0, busy: this.deletingRuns } });
         }));
       };
       const run = this.getRun(), editor = this.leanEditor(), settings = this.settings(), keyEndpoint = keyId(settings.baseUrl);
@@ -1108,7 +1120,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
       await sendState(state, reviewReady);
     } finally {
       this.refreshing = false;
-      if (this.selected !== selected && !this.disposed) await this.refresh();
+      if ((this.selected !== selected || this.historyRefreshPending) && !this.disposed) await this.refresh();
     }
   }
   async shutdown() {

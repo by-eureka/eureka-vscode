@@ -5,7 +5,7 @@
   const sidebar = document.body.dataset.layout === 'sidebar';
   const ui = { tab: remembered.tab || document.body.dataset.initialTab || 'home', query: '', kind: 'all', expanded: new Set(), follow: true, selectedTurn: '', pending: null, continueFrom: false };
   const checkedRuns = new Set();
-  let historyTimer, historySignature = '', projectSignature = '';
+  let historyTimer, historySignature = '', projectSignature = '', historyRequestId = 0;
   const historyFilter = { query: '', status: 'all', project: '', sort: 'newest', page: 0 };
   let homeSignature = '';
   let state = null, taskSignature = '', traceSignature = '', reviewSignature = '', detailRequest = 0;
@@ -211,7 +211,7 @@
     historyFilter.project = $('history-project').value;
     historyFilter.status = $('history-status').value;
     historyFilter.sort = $('history-sort').value;
-    send('historyQuery', { ...historyFilter });
+    send('historyQuery', { ...historyFilter, requestId: ++historyRequestId });
   }
   $('history-search-icon').append(icon('search'));
   $('history-search').oninput = () => { clearTimeout(historyTimer); historyTimer = setTimeout(() => queryHistory(), 150); };
@@ -226,7 +226,7 @@
     if (!h) return;
     // Ignore an older refresh captured while a newer search was in flight.
     if (['query', 'status', 'project', 'sort'].some(k => h.filter[k] !== historyFilter[k])) return;
-    historyFilter.page = h.filter.page;
+    if ((h.requestId ?? 0) === historyRequestId) historyFilter.page = h.filter.page;
     const projects = JSON.stringify(h.projects);
     if (projectSignature !== projects) {
       projectSignature = projects; const picker = $('history-project'); picker.replaceChildren();
@@ -495,7 +495,8 @@
     if (message?.type === 'state') {
       const changed = state?.selected !== message.selected;
       if (changed) { ui.expanded.clear(); ui.selectedTurn = ''; closeInspector(); ui.follow = true; ui.continueFrom = false; taskSignature = ''; traceSignature = ''; reviewSignature = ''; }
-      state = message; render();
+      const history = (message.history?.requestId ?? 0) === historyRequestId ? message.history : state?.history;
+      state = { ...message, history }; render();
     } else if (message?.type === 'historyDeleted') { for (const id of message.ids || []) checkedRuns.delete(id); historySignature = ''; renderHistory();
     } else if (message?.type === 'navigate') chooseTab(message.tab);
     else if (message?.type === 'composeWorkflow') {
