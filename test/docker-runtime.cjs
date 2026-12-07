@@ -7,11 +7,32 @@ const { once } = require('node:events');
 const assert = require('node:assert/strict');
 const { createRequire } = require('node:module');
 const extension = createRequire(path.resolve(process.env.EUREKA_TEST_EXTENSION || path.join(__dirname, '..'), 'package.json'));
-const { prepareDockerRuntime, verifyDockerRuntime, dockerCommand, ensureDockerRunStopped } = extension('./dist/src/docker');
+const { prepareDockerRuntime, verifyDockerRuntime, dockerCommand, bindMount, ensureDockerRunStopped } = extension('./dist/src/docker');
 const { launchController, stopController } = extension('./dist/src/controller');
 const { snapshotProject, projectSpec } = extension('./dist/src/project');
 const { buildInvocation } = extension('./dist/src/invocation');
 const { TraceReader } = extension('./dist/src/trace');
+
+async function buildFileScopedSnapshot(image, storage) {
+  const root = path.join(storage, 'scoped-project'), template = path.join(storage, 'scoped-template');
+  await fs.cp(path.resolve(__dirname, '../examples/local-demo'), root, { recursive: true });
+  const spec = await projectSpec(root);
+  const dependency = 'Demo/Supporting.lean';
+  await fs.mkdir(path.join(root, 'Demo'));
+  await fs.writeFile(path.join(root, dependency), 'theorem supporting : True := trivial\n');
+  spec.files.push(dependency);
+  await snapshotProject(root, template, spec, ['Demo.lean']);
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(template, 'proof-files.json'), 'utf8')), ['Demo.lean']);
+
+  for (const module of ['Challenge', 'Solution']) {
+    await fs.writeFile(path.join(template, 'Demo', 'Check' + module + '.lean'),
+      'import EurekaVSCode.' + module + '\nexample : True := supporting\n');
+  }
+  await dockerCommand(['run', '--rm', '--network=none', '--user', process.getuid() + ':' + process.getgid(),
+    '--mount', bindMount(template, '/project'), '--workdir', '/project', '--entrypoint', '/opt/lean/bin/lake',
+    image, 'build', '+Demo.CheckChallenge', '+Demo.CheckSolution'], 90000);
+  console.log('PASS packaged snapshot imports the unselected proof file in both verification modules');
+}
 
 async function main() {
   const image = process.env.EUREKA_TEST_IMAGE;
@@ -21,6 +42,7 @@ async function main() {
   const runtime = await prepareDockerRuntime(image);
   await verifyDockerRuntime(runtime, storage);
   console.log('PASS image preflight and independent verification');
+  await buildFileScopedSnapshot(runtime.image, storage);
   const project = path.join(storage, 'project');
   await fs.cp(path.resolve(__dirname, 'fixtures/core'), project, { recursive: true, errorOnExist: true, force: false });
   const original = await fs.readFile(path.join(project, 'Proofs/Solution.lean'), 'utf8');

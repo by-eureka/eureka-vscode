@@ -343,6 +343,35 @@ test('a pending launch blocks a second run and a closed extension never starts t
   assert.deepEqual(x.records(), []);
 });
 
+test('a file-scoped launch reports a missing configured import and retries with the original edit scope', async t => {
+  const x = await setup(t);
+  const selected = 'Proofs/Solution.lean', dependency = 'Proofs/Supporting.lean';
+  const verification = { challenge_module: 'EurekaVSCode.Challenge', solution_module: 'EurekaVSCode.Solution',
+    theorem_names: ['add_comm_nat'], permitted_axioms: ['propext'] };
+  await fs.mkdir(path.join(x.root, '.eureka'));
+  await fs.writeFile(path.join(x.root, '.eureka/project.json'), JSON.stringify({ proof_files: [selected, dependency], verification }));
+
+  await command('runFiles', x.file);
+  assert.match(errorMessage(), /Missing source: Proofs\/Supporting\.lean/);
+  assert.equal(x.launch.mock.callCount(), 0);
+  assert.deepEqual(x.records(), []);
+  assert.deepEqual(await fs.readdir(path.join(x.storage, 'runs')), []);
+
+  await fs.writeFile(path.join(x.root, dependency), 'theorem support : True := trivial\n');
+  await command('runFiles', x.file);
+  assert.equal(x.launch.mock.callCount(), 1);
+  const [run] = x.records();
+  assert.deepEqual(run.files, [selected]);
+  const template = path.join(run.directory, 'template');
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(template, 'proof-files.json'), 'utf8')), [selected]);
+  for (const module of ['Challenge', 'Solution']) {
+    const source = await fs.readFile(path.join(template, 'EurekaVSCode', module + '.lean'), 'utf8');
+    assert.equal(source, 'import «Proofs».«Solution»\nimport «Proofs».«Supporting»\n');
+  }
+  x.child.emit('close', 0);
+  await x.waitForStatus(run.directory, 'completed');
+});
+
 test('a failed snapshot or controller launch leaves a clean retry', async t => {
   const x = await setup(t);
   const manifest = path.join(x.root, 'lake-manifest.json'), contents = await fs.readFile(manifest);
