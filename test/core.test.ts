@@ -283,6 +283,11 @@ test('Lean sync, file edit and shell summaries preserve source diagnostics and b
   assert.deepEqual(toolSummary('write_file', JSON.stringify({ path: 'A.lean', content: 'λ\nsorry' }), ''), { path: 'A.lean', bytes: 8, sorries: 1, lines: 2 });
   assert.deepEqual(toolSummary('apply_patch', JSON.stringify({ patch: '*** Update File: A.lean\n@@\n-sorry\n+rfl\n*** Update File: B.lean\n@@\n+exact h' }), ''),
     { paths: ['A.lean', 'B.lean'], added: 2, removed: 1 });
+  const paths = Array.from({ length: 23 }, (_, i) => `Proofs/Shared lemma ${i}.lean`);
+  const sections = paths.map(path => `*** Update File: ${path}\r\n@@\r\n-old\r\n+new`);
+  const patch = ['*** Update File: ', '@@', ' *** Update File: context', ...sections].join('\r\n');
+  assert.deepEqual(toolSummary('apply_patch', JSON.stringify({ patch }), ''),
+    { paths: paths.slice(0, 20), added: 23, removed: 23 });
   assert.deepEqual(toolSummary('shell', '{"command":"lake build"}', '--- exit status: 2 ---'), { exit: '2', command: 'lake build' });
 });
 

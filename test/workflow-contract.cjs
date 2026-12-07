@@ -5,6 +5,7 @@ const os = require('node:os');
 const { randomUUID } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { workflows, isWorkflow } = require('../dist/src/workflows');
+const { normalizeEvent } = require('../dist/src/trace');
 const { buildInvocation } = require('../dist/src/invocation');
 
 const root = process.argv[2];
@@ -12,6 +13,13 @@ if (!root) throw new Error('Pass the path to a harness checkout.');
 const contract = JSON.parse(fs.readFileSync(path.join(root, 'harness/contracts/v1/workflows.json'), 'utf8'));
 assert.equal(contract.version, 1);
 assert.deepEqual(workflows.map(([id]) => id).sort(), Object.keys(contract.workflows).sort());
+
+const patchTrace = JSON.parse(fs.readFileSync(path.join(root, 'harness/contracts/v1/patch-trace.json'), 'utf8'));
+assert.equal(patchTrace.version, 1);
+for (const event of ['tool_start', 'tool']) {
+  const row = normalizeEvent(1, { event, name: 'apply_patch', arguments: JSON.stringify(patchTrace.arguments) });
+  assert.deepEqual({ ...row.data.summary }, patchTrace.summary);
+}
 
 const binary = process.argv[3];
 const exit = binary ? JSON.parse(fs.readFileSync(path.join(root, 'harness/contracts/v1/cli-exit.json'), 'utf8')) : undefined;
