@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { controllerEnv } from './invocation';
 import { readBeneath } from './paths';
+import { readManifestPackages } from './runtime';
 
 const exec = promisify(execFile);
 export interface DockerRuntime { image: string; volume: string; socket: string; socketGid: number; hostNetwork?: boolean }
@@ -46,13 +47,12 @@ export async function prepareDockerRuntime(image: string, root?: string): Promis
   await dockerCommand(['volume', 'create', '--label', 'io.eureka.runtime=' + inspected.Id, volume]);
   const stored = JSON.parse((await dockerCommand(['volume', 'inspect', volume])).stdout)[0];
   if (stored.Labels?.['io.eureka.runtime'] !== inspected.Id) throw new Error('Runtime package volume belongs to another image.');
-  const manifest = root ? JSON.parse((await readBeneath(root, 'lake-manifest.json', 4 * 1024 * 1024)).toString()) : { packages: [] };
-  if (!Array.isArray(manifest.packages)) throw new Error('lake-manifest.json needs a packages array.');
+  const packages = root ? await readManifestPackages(root) : [];
   const toolchain = root ? (await readBeneath(root, 'lean-toolchain', 4096)).toString().trim() : undefined;
   // Docker initializes a fresh volume from this image's immutable package tree.
   await jsonCommand(['run', '--rm', '-i', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
     '--mount', `type=volume,source=${volume},target=/opt/eureka/packages,readonly`, '--entrypoint', 'python3', inspected.Id,
-    '-I', '/opt/eureka/preflight.py'], { toolchain, packages: manifest.packages });
+    '-I', '/opt/eureka/preflight.py'], { toolchain, packages });
   // Desktop's Mac-facing socket is a proxy and cannot be bind-mounted into
   // Linux. The Docker daemon resolves this source inside its own VM.
   const desktop = (await dockerCommand(['info', '--format', '{{.OperatingSystem}}'])).stdout.includes('Docker Desktop');

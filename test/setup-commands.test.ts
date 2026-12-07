@@ -307,3 +307,22 @@ test('deactivating during a download releases the listener without selecting the
   assert.equal(x.verify.mock.callCount(), 0);
   assert.equal(x.listener.mock.calls[0].result?.dispose.mock.callCount(), 1);
 });
+
+test('managed setup identifies a malformed manifest and starts only after the project is repaired', async t => {
+  const x = await setup(t, 'native');
+  x.pick.mock.mockImplementation(async () => ({ mode: 'user' }));
+  const file = path.join(x.root, 'lake-manifest.json');
+  await fs.writeFile(path.join(x.root, 'lean-toolchain'), x.lock.leanToolchain);
+  for (const [manifest, message] of [[null, /lake-manifest\.json needs a packages array/],
+    [{ packages: [null] }, /Invalid package name in lake-manifest\.json/]] as const) {
+    await fs.writeFile(file, JSON.stringify(manifest));
+    await command('setup');
+    assert.match(error(), message);
+    assert.equal(x.execute.mock.callCount(), 0);
+    assert.deepEqual(x.updates, []);
+  }
+  await fs.writeFile(file, JSON.stringify({ packages: x.lock.packages }));
+  x.execute.mock.mockImplementationOnce(async task => { x.finish(task, 1); });
+  await command('setup');
+  assert.equal(x.execute.mock.callCount(), 1);
+});
