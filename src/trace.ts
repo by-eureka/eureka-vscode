@@ -45,8 +45,17 @@ export function toolSummary(name: string, argumentsText: string, output: string)
       return { path: a.path, bytes: Buffer.byteLength(text), sorries: (text.match(/\bsorry\b/g) ?? []).length, lines: text ? text.split('\n').length : 0 };
     }
     if (name === 'apply_patch') {
-      const patch = String(a.patch ?? '');
-      return { paths: [...patch.matchAll(/^\*\*\* Update File:\s*(\S+)/gm)].map(m => m[1]).slice(0, 20), added: patch.split('\n').filter(l => l.startsWith('+')).length, removed: patch.split('\n').filter(l => l.startsWith('-')).length };
+      const header = '*** Update File: ';
+      const paths: string[] = [];
+      let added = 0, removed = 0;
+      for (const line of String(a.patch ?? '').split('\n')) {
+        if (line.startsWith('+')) added++;
+        else if (line.startsWith('-')) removed++;
+        else if (paths.length < 20 && line.trimEnd().startsWith(header)) {
+          paths.push(line.trimEnd().slice(header.length));
+        }
+      }
+      return { paths, added, removed };
     }
   } catch { /* Preserve raw tool output even when the summary is unavailable. */ }
 }
