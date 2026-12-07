@@ -270,9 +270,16 @@
     if (focus) [...list.querySelectorAll('[data-history-focus]')].find(n => n.dataset.historyFocus === focus)?.focus({ preventScroll: true });
   }
   function callError(call) { const d = (call.end || call.start)?.data || {}, s = d.summary; return !!d.error || Number(s?.errors) > 0 || (s?.total > 0 && (s.failed ?? (s.total - s.succeeded)) > 0) || Number(s?.exit) > 0; }
+  function toolArguments(text) {
+    try {
+      const args = JSON.parse(text || '{}');
+      if (args && typeof args === 'object' && !Array.isArray(args)) return args;
+    } catch { /* A rejected tool call still has a trace record. */ }
+    return {};
+  }
   function callLabel(call) {
-    const d = (call.end || call.start)?.data || {}, s = d.summary || {}; let a = {};
-    try { a = JSON.parse(call.start?.data?.arguments || d.arguments || '{}'); } catch {}
+    const d = (call.end || call.start)?.data || {}, s = d.summary || {};
+    const a = toolArguments(call.start?.data?.arguments || d.arguments);
     const file = a.path || s.path || '';
     const names = { read_file: 'Read file', read_guide: 'Read guide', write_file: 'Write file', apply_patch: 'Edit source', lean_sync: 'Check Lean', lean_check: 'Try Lean commands', lean_goals: 'Inspect goals', lean_todo: 'Inspect proof holes', shell: 'Run command', spawn_subagents: 'Delegate a lemma', submit: 'Submit proof', finish_report: 'Finish report' };
     let description = file;
@@ -291,8 +298,7 @@
     else $('inspector-actions').append(button('Full record ↗', () => sendRun('record', { seq }), 'text-button'));
     if (kind === 'tool') {
       const call = (state.turns || []).flatMap(t => t.calls).find(c => (c.end || c.start)?.seq === seq);
-      const data = (call?.end || call?.start)?.data || {}; let args = {};
-      try { args = JSON.parse(data.arguments || '{}'); } catch {}
+      const data = (call?.end || call?.start)?.data || {}, args = toolArguments(data.arguments);
       const file = String(data.summary?.path || args.path || '').replace(/^\/work\//, '');
       if (state.run.files?.includes(file)) $('inspector-actions').append(button('Open source ↗', () => sendRun('source', { file, line: data.summary?.diagnostics?.[0]?.line || 0 }), 'text-button'));
       if (data.summary?.diagnostics?.length) $('inspector-actions').append(button('Show in Problems', () => sendRun('problems'), 'text-button'));
