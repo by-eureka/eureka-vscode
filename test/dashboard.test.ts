@@ -128,6 +128,18 @@ test('review, accept/save, saved state and undo live in the same view', () => {
   const undo = dom.window.document.getElementById('undo-review') as HTMLButtonElement; assert.equal(undo.hidden, false); undo.click(); assert.equal(messages.at(-1).type, 'undoReview');
   dom.window.close();
 });
+
+test('candidate review identifies a final newline change on the correct side', t => {
+  const { dom, post } = harness('changes');
+  t.after(() => dom.window.close());
+  const doc = dom.window.document;
+  const state = reviewState();
+  const source = 'theorem demo : True := trivial';
+  Object.assign(state.review.selected, reviewDiff(source, `${source}\n`));
+  post(state);
+  assert.equal(doc.querySelector('.diff-remove .line-ending-note')?.textContent, 'No newline at end of file');
+  assert.equal(doc.querySelector('.diff-add .line-ending-note'), null);
+});
 test('a changed proof file keeps its comparison and recovery actions during a multi-file review', t => {
   const { dom, messages, post } = harness('changes');
   t.after(() => dom.window.close());
