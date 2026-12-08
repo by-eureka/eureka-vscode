@@ -5,7 +5,7 @@ const os = require('node:os');
 const { randomUUID } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { workflows, isWorkflow } = require('../dist/src/workflows');
-const { normalizeEvent, streamPreview } = require('../dist/src/trace');
+const { groupTurns, normalizeEvent, streamPreview } = require('../dist/src/trace');
 const { buildInvocation } = require('../dist/src/invocation');
 
 const root = process.argv[2];
@@ -19,6 +19,15 @@ assert.equal(patchTrace.version, 1);
 for (const event of ['tool_start', 'tool']) {
   const row = normalizeEvent(1, { event, name: 'apply_patch', arguments: JSON.stringify(patchTrace.arguments) });
   assert.deepEqual({ ...row.data.summary }, patchTrace.summary);
+}
+
+const toolTurns = path.join(root, 'harness/contracts/v1/tool-turns.jsonl');
+// The stable controller pin predates explicit turn numbers on tool rows.
+if (fs.existsSync(toolTurns)) {
+  const rows = fs.readFileSync(toolTurns, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
+  const turns = groupTurns(rows.map((row, index) => normalizeEvent(index + 1, row)));
+  assert.deepEqual(turns.map(turn => [turn.n, turn.calls.map(call => [call.name, call.start?.seq, call.end?.seq])]),
+    [[1, [['read_file', 1, 2]]], [2, [['submit', 3, 4]]]]);
 }
 
 const binary = process.argv[3];

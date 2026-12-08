@@ -269,12 +269,12 @@ export function groupTurns(events: TraceEvent[]): Turn[] {
       if (e.event === 'model') tr.model = e;
     } else if (e.event === 'tool_start') {
       const call = { start: e, name: String(d.name ?? 'tool') };
-      turnOf(a, current.get(a) ?? 0, e).calls.push(call);
+      turnOf(a, e.turn ?? current.get(a) ?? 0, e).calls.push(call);
       openCalls.set(`${a}:${d.call_id}`, call);
     } else if (e.event === 'tool') {
       const key = `${a}:${d.call_id}`, call = openCalls.get(key);
       if (call) { call.end = e; openCalls.delete(key); }
-      else turnOf(a, current.get(a) ?? 0, e).calls.push({ end: e, name: String(d.name ?? 'tool') });
+      else turnOf(a, e.turn ?? current.get(a) ?? 0, e).calls.push({ end: e, name: String(d.name ?? 'tool') });
     } else if (e.event === 'child_spawn') turnOf(a, current.get(a) ?? 0, e).spawned.push(String(d.label ?? d.child));
     else turnOf(a, e.event === 'attempt_start' ? 0 : current.get(a) ?? 0, e).marks.push(e);
   }
