@@ -45,6 +45,26 @@ test('turns pair calls by agent and call id, fold wait polls, and do not label h
   assert.equal(turns.find(t => t.attempt === 'b')?.calls[0].end?.data.summary.succeeded, 1);
 });
 
+test('a bounded trace keeps tool calls in their recorded turns after the model row drops out', async t => {
+  const root = await temp(t), file = path.join(root, 'trace.jsonl');
+  const originalLimit = TRACE_LIMITS.maxEvents;
+  TRACE_LIMITS.maxEvents = 3;
+  t.after(() => { TRACE_LIMITS.maxEvents = originalLimit; });
+  const rows = [event('model', { turn: 7 }),
+    event('tool_start', { turn: 7, name: 'read_file', call_id: 'read' }),
+    event('tool', { turn: 7, name: 'read_file', call_id: 'read' }),
+    event('tool', { turn: 8, name: 'submit', call_id: 'finish' })];
+  await fs.writeFile(file, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+  const reader = new TraceReader(file);
+  await reader.read();
+  assert.equal(reader.droppedEvents, 1);
+  const turns = groupTurns(reader.visibleEvents);
+  assert.deepEqual(turns.map(turn => ({ turn: turn.n, calls: turn.calls.map(call => [call.name, call.start?.seq, call.end?.seq]) })), [
+    { turn: 7, calls: [['read_file', 2, 3]] },
+    { turn: 8, calls: [['submit', undefined, 4]] },
+  ]);
+});
+
 test('reasoning extraction handles raw text and provider summaries without exposing encrypted state', () => {
   assert.equal(reasoningText({ items: [{ type: 'reasoning', content: [{ type: 'reasoning_text', text: 'visible' }], summary: [{ text: 'summary' }], encrypted_content: 'opaque' }, { type: 'message', content: [{ text: 'answer' }] }] }), 'visible\nsummary');
   assert.equal(reasoningText({ items: [{ type: 'reasoning', encrypted_content: 'secret' }] }), '');
