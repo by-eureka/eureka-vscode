@@ -434,7 +434,7 @@
     "check-package": "vsce ls",
     "test:host": "npm run compile && node scripts/test-host.cjs",
     "test:lean-host": "npm run compile && node scripts/test-lean-host.cjs",
-    "test:coverage": "npm run compile && c8 node --test dist/test/*.test.js",
+    "test:coverage": "npm run compile && c8 --check-coverage --functions 100 node --test dist/test/*.test.js",
     "check:current-api": "tsc --project tsconfig.current-api.json"
   },
   "devDependencies": {

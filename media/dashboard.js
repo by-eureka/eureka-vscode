@@ -158,7 +158,13 @@
   $('home-choose-file').onclick = () => send('command', { command: 'openProofFile' });
   $('home-custom-task').onclick = () => send('command', { command: 'newTask' });
   $('home-active').onclick = () => { chooseTab('runs'); $('history-status').value = 'active'; queryHistory(); };
-  $('home-all-runs').onclick = () => chooseTab('runs');
+  $('home-all-runs').onclick = () => {
+    chooseTab('runs');
+    $('history-search').value = '';
+    $('history-project').value = '';
+    $('history-status').value = 'all';
+    queryHistory();
+  };
   $('home-model').onclick = () => send('command', { command: 'configureModel' });
   $('home-runtime').onclick = () => send('command', { command: 'setup' });
   $('home-check-setup').onclick = () => send('command', { command: 'checkSetup' });

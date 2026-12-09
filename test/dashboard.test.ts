@@ -413,7 +413,7 @@ test('dashboard shortcuts close the action menu and route setup and history comm
   post(state);
 
   for (const [id, command] of [
-    ['home-custom-task', 'newTask'], ['home-model', 'configureModel'],
+    ['new-task', 'newTask'], ['home-custom-task', 'newTask'], ['home-model', 'configureModel'],
     ['home-runtime', 'setup'], ['home-check-setup', 'checkSetup'],
   ]) {
     doc.getElementById(id)!.click();
@@ -436,8 +436,117 @@ test('dashboard shortcuts close the action menu and route setup and history comm
   assert.deepEqual(structuredClone(messages.at(-1)), { type: 'command', command: 'switchRun' });
   doc.getElementById('home-brand')!.click();
   assert.equal(doc.getElementById('home-view')!.hidden, false);
+  const project = doc.querySelector<HTMLSelectElement>('#history-project')!;
+  const filter = doc.createElement('option');
+  filter.value = '/demo';
+  project.append(filter);
+  project.value = filter.value;
+  doc.querySelector<HTMLInputElement>('#history-search')!.value = 'previous';
+  doc.querySelector<HTMLSelectElement>('#history-sort')!.value = 'oldest';
+  doc.getElementById('home-all-runs')!.click();
+  assert.equal(doc.getElementById('runs-view')!.hidden, false);
+  assert.deepEqual(structuredClone(messages.at(-1)), {
+    type: 'historyQuery', query: '', status: 'all', project: '', sort: 'oldest', page: 0, requestId: 2,
+  });
   doc.getElementById('browse-runs')!.click();
   assert.equal(doc.activeElement, doc.getElementById('history-search'));
+});
+
+test('task suggestions fill a draft, and the stop button addresses the active run', t => {
+  const { dom, messages, post, saved } = harness('task');
+  t.after(() => dom.window.close());
+  const doc = dom.window.document;
+  const state = workbenchState(1);
+  const active = { ...state.run, status: 'running', owned: true };
+  state.selected = null;
+  delete state.run;
+  post(state);
+
+  const suggestion = doc.querySelectorAll<HTMLButtonElement>('.suggestion')[1];
+  suggestion.click();
+  const draft = doc.querySelector<HTMLTextAreaElement>('#prompt')!;
+  assert.equal(doc.activeElement, draft);
+  assert.equal(draft.value, 'Explain this Lean file and its main proof ideas.');
+  assert.equal(saved().draft, draft.value);
+  assert.equal(saved().workflow, 'learn');
+  assert.ok(!messages.some(message => message.type === 'startTask'));
+
+  doc.getElementById('model-config')!.click();
+  assert.deepEqual(structuredClone(messages.at(-1)), { type: 'command', command: 'configureModel' });
+  post({ ...state, selected: 'active-run', run: active });
+  const stop = doc.querySelector<HTMLButtonElement>('#stop-task')!;
+  assert.equal(stop.hidden, false);
+  stop.click();
+  assert.deepEqual(structuredClone(messages.at(-1)), { type: 'stop', runId: 'active-run' });
+  assert.equal(draft.value, 'Explain this Lean file and its main proof ideas.');
+});
+
+test('reading an earlier trace pauses live following until the reader jumps back', t => {
+  const { dom, post } = harness('trace');
+  t.after(() => dom.window.close());
+  const doc = dom.window.document;
+  const state = workbenchState(2);
+  const scroll = doc.getElementById('trace-scroll')!;
+  Object.defineProperties(scroll, { scrollHeight: { value: 1000 }, clientHeight: { value: 200 } });
+  post(state);
+  doc.querySelector<HTMLButtonElement>('.turn-summary')!.click();
+  assert.equal(doc.querySelectorAll('.turn-children').length, 1);
+  doc.getElementById('collapse-all')!.click();
+  assert.equal(doc.querySelectorAll('.turn-children').length, 0);
+
+  const following = doc.getElementById('follow-live')!;
+  scroll.scrollTop = 100;
+  scroll.dispatchEvent(new dom.window.Event('scroll'));
+  assert.equal(following.textContent, 'Jump to latest');
+  post({ ...state, events: state.events + 1 });
+  assert.equal(scroll.scrollTop, 100);
+  following.click();
+  assert.equal(following.textContent, 'Following live');
+  assert.equal(scroll.scrollTop, scroll.scrollHeight);
+});
+
+test('closing a review leaves the candidate available for later', t => {
+  const { dom, messages, post } = harness('changes');
+  t.after(() => dom.window.close());
+  const state = reviewState();
+  post(state);
+  dom.window.document.getElementById('discard-review')!.click();
+  assert.deepEqual(structuredClone(messages.at(-1)), { type: 'discardReview', reviewId: state.review.id });
+  assert.ok(!messages.some(message => message.type === 'discardChanges'));
+});
+
+test('individual run selections can be cleared and the previous page keeps the filters', async t => {
+  const { historyPage, defaultHistoryFilter } = await import('../src/runHistory');
+  const { dom, messages, post } = harness('runs');
+  t.after(() => dom.window.close());
+  const doc = dom.window.document;
+  const state = workbenchState(1);
+  const runs = Array.from({ length: 51 }, (_, started) => ({
+    id: String(started), directory: '/store/' + started, root: '/demo', files: ['Demo.lean'],
+    workflow: 'autoprove', started, status: 'completed',
+  }));
+  state.history = historyPage(runs, defaultHistoryFilter(), new Set(['49']));
+  post(state);
+  const active = doc.querySelector<HTMLInputElement>('[data-history-focus="49:select"]')!;
+  assert.equal(active.disabled, true);
+  active.click();
+  assert.equal(active.checked, false);
+  doc.querySelector<HTMLInputElement>('[data-history-focus="50:select"]')!.click();
+  assert.equal(doc.getElementById('history-selection-count')!.textContent, '1 selected');
+  doc.getElementById('history-clear-selection')!.click();
+  assert.equal(doc.querySelector<HTMLInputElement>('[data-history-focus="50:select"]')!.checked, false);
+  assert.equal(doc.querySelector<HTMLButtonElement>('#history-delete-selected')!.disabled, true);
+
+  doc.getElementById('history-next')!.click();
+  const next = messages.at(-1);
+  state.history = { ...historyPage(runs, { ...defaultHistoryFilter(), page: 1 }, new Set()), requestId: next.requestId };
+  post(state);
+  const previous = doc.querySelector<HTMLButtonElement>('#history-previous')!;
+  assert.equal(previous.disabled, false);
+  previous.click();
+  assert.deepEqual(structuredClone(messages.at(-1)), {
+    type: 'historyQuery', query: '', status: 'all', project: '', sort: 'newest', page: 0, requestId: next.requestId + 1,
+  });
 });
 
 test('trace filters preserve actual tool verdicts, unfinished calls and provider retries', t => {

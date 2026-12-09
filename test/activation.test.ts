@@ -261,6 +261,82 @@ test('a storage error partway through a deletion leaves the remaining run availa
   assert.deepEqual((await fs.readdir(path.join(storage, 'deleted-runs'))).sort(), [local.id, other.id].sort());
 });
 
+test('renaming a saved run validates the title and persists the trimmed result', async t => {
+  const { context, state, storage } = await profile(t);
+  const id = randomUUID();
+  const run: HistoryRun = {
+    id, directory: path.join(storage, 'runs', id), root: storage, files: ['Proof.lean'],
+    workflow: 'autoprove', started: 1, status: 'completed', title: 'Before',
+  };
+  state.set('runs', [run]);
+  const panel = host.window.createWebviewPanel();
+  t.mock.method(host.window, 'createWebviewPanel', () => panel);
+  let receive!: (message: unknown) => void;
+  t.mock.method(panel.webview, 'onDidReceiveMessage', (listener: typeof receive) => {
+    receive = listener;
+    return host.resource();
+  });
+  const prompt = t.mock.method(host.window, 'showInputBox', async (options: InputBoxOptions) => {
+    assert.equal(options.title, 'Rename Eureka run');
+    assert.equal(options.value, 'Before');
+    const validate = options.validateInput!;
+    assert.match(String(await validate('  ')), /1–120 characters/);
+    assert.match(String(await validate('a'.repeat(121))), /1–120 characters/);
+    assert.equal(await validate(' ' + 'a'.repeat(120) + ' '), undefined);
+    return '  New proof title  ';
+  });
+
+  activate(context);
+  await host.handlers.get('eureka.openDashboard')!();
+  receive({ type: 'renameRun', id });
+  await t.waitFor(() => {
+    const saved = (state.get('runs') as HistoryRun[])[0];
+    assert.equal(saved.title, 'New proof title');
+    assert.equal(saved.id, id);
+  });
+  assert.equal(prompt.mock.callCount(), 1);
+  assert.equal(host.window.showErrorMessage.mock.callCount(), 0);
+});
+
+test('preparing proof targets validates declarations and records each selected name', async t => {
+  const { context, storage } = await profile(t);
+  const project = path.join(storage, 'project');
+  await fs.mkdir(project);
+  await fs.writeFile(path.join(project, 'lean-toolchain'), 'leanprover/lean4:v4.35.0\n');
+  await fs.writeFile(path.join(project, 'lakefile.toml'), 'name = "proof"\n');
+  await fs.writeFile(path.join(project, 'Proof.lean'), 'theorem answer : True := trivial\n');
+  const folder = { uri: host.Uri.file(project) };
+  const previousFolders = host.workspace.workspaceFolders;
+  const previousTrust = host.workspace.isTrusted;
+  host.workspace.workspaceFolders = [folder];
+  host.workspace.isTrusted = true;
+  t.after(() => {
+    host.workspace.workspaceFolders = previousFolders;
+    host.workspace.isTrusted = previousTrust;
+  });
+  t.mock.method(host.workspace, 'getWorkspaceFolder', () => folder);
+  t.mock.method(host.window, 'showQuickPick', async (items: readonly { label: string }[]) => {
+    assert.deepEqual(items.map(item => item.label), ['Proof.lean']);
+    return items;
+  });
+  const prompt = t.mock.method(host.window, 'showInputBox', async (options: InputBoxOptions) => {
+    assert.equal(options.title, 'Eureka: required theorem declarations');
+    const validate = options.validateInput!;
+    assert.match(String(await validate('  ')), /fully qualified theorem names/);
+    assert.match(String(await validate('Proof.answer, , Proof.related')), /fully qualified theorem names/);
+    assert.equal(await validate(' Proof.answer, Proof.related '), undefined);
+    return ' Proof.answer, Proof.related ';
+  });
+
+  activate(context);
+  await host.handlers.get('eureka.prepareProject')!();
+  const configuration = JSON.parse(await fs.readFile(path.join(project, '.eureka/project.json'), 'utf8'));
+  assert.deepEqual(configuration.proof_files, ['Proof.lean']);
+  assert.deepEqual(configuration.verification.theorem_names, ['Proof.answer', 'Proof.related']);
+  assert.equal(prompt.mock.callCount(), 1);
+  assert.equal(host.window.showErrorMessage.mock.callCount(), 0);
+});
+
 const remoteEndpoint = 'https://provider.example/v1';
 const localEndpoint = 'http://localhost:8000/v1';
 const modelSteps = ['model endpoint', 'model identifier', 'endpoint authentication', 'API key', 'token score policy'] as const;
