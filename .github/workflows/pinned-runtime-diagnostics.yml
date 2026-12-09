@@ -1,0 +1,43 @@
+name: Installed VS Code test with the pinned runtime
+on:
+  push:
+    branches: [diagnose/installed-pinned-runtime]
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  installed:
+    name: Verify the installed extension with authenticated runtime access
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 22
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Pull and check the immutable runtime
+        run: |
+          image="$(jq -er '.dockerImages.core' runtime-lock.json)"
+          docker pull "$image"
+          expected="$(jq -er '.dockerSourceCommit' runtime-lock.json)"
+          actual="$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")"
+          test "$expected" = "$actual"
+          echo "EUREKA_PROOF_IMAGE=$image" >> "$GITHUB_ENV"
+      - name: Build the installable VSIX
+        run: |
+          npm ci
+          npm run package -- linux
+          sha256sum --check SHA256SUMS
+      - name: Prove and review files in the installed extension
+        run: |
+          bash scripts/ci-bubblewrap.sh
+          export EUREKA_INSTALL_EXTENSION="$PWD/eureka-lean-0.1.0-linux-x64.vsix"
+          timeout --kill-after=15s 600s xvfb-run -a node scripts/test-host.cjs
