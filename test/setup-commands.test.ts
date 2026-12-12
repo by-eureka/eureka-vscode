@@ -227,7 +227,7 @@ test('a native setup checks each tool and restores prior settings when a write f
 test('Check Setup saves the chosen native checkout only after its project packages and runtime pass', async t => {
   const x = await setup(t, 'native');
   x.values.harnessPath = '';
-  const checkout = path.join(x.storage, 'my dev checkout'), packages = path.join(checkout, 'lean-packages-dev');
+  const checkout = path.join(x.storage, 'my stable checkout'), packages = path.join(checkout, 'lean-packages-stable');
   const checked = await nativeCheckout(t, x.storage, checkout, packages);
   await fs.writeFile(path.join(x.root, 'lake-manifest.json'), JSON.stringify({ packages: [{ name: 'mathlib' }] }));
   x.pick.mock.mockImplementation(async () => ({ mode: 'existing' }));
@@ -265,7 +265,7 @@ test('setup on an unsupported extension host shows the remote Linux instructions
 });
 
 test('a proof can run its own first-time setup and dismiss the workflow afterwards', async t => {
-  const x = await setup(t); x.values.image = 'eureka-lean:dev';
+  const x = await setup(t); x.values.image = 'eureka-lean:stable';
   x.pick.mock.mockImplementation(async (_items, options) => options.title.includes('Docker Runtime') ? { image: '' } : undefined);
   x.input.mock.mockImplementation(async () => 'working:local');
   await command('runProject');

@@ -70,7 +70,7 @@ test('reasoning extraction handles raw text and provider summaries without expos
   assert.equal(reasoningText({ items: [{ type: 'reasoning', encrypted_content: 'secret' }] }), '');
 });
 
-const settings: RunSettings = { harnessPath: '/harness path', packagesPath: '/packages', image: 'eureka-lean:dev', baseUrl: 'https://api.example/v1', model: 'model', noBearerAuth: false, logprobs: true, maxTurns: 20, maxOutputTokens: 100, agents: 1, memoryMiB: 512, cpus: 1, effort: 'high' };
+const settings: RunSettings = { harnessPath: '/harness path', packagesPath: '/packages', image: 'eureka-lean:stable', baseUrl: 'https://api.example/v1', model: 'model', noBearerAuth: false, logprobs: true, maxTurns: 20, maxOutputTokens: 100, agents: 1, memoryMiB: 512, cpus: 1, effort: 'high' };
 test('unlimited turns use an explicit harness capability and retain the per-response reasoning allowance', () => {
   const args = buildInvocation({ ...settings, maxTurns: 0, maxOutputTokens: 300000, effort: 'max' }, '/run', 'autoprove', 'Prove').args;
   assert.ok(args.includes('--unlimited-turns')); assert.ok(!args.includes('--max-turns'));
@@ -96,7 +96,7 @@ test('controller arguments preserve resource limits, proof targets and package c
   const args = buildInvocation({ ...settings, packagesPath: '', noBearerAuth: true, cpus: 0.5,
     agents: 8, maxOutputTokens: 4294967295 }, '/run', 'disprove', 'Disprove the selected theorem', 'Demo.claim').args;
   for (const [flag, expected] of [
-    ['--packages', path.join(settings.harnessPath, 'lean-packages-dev')], ['--cpus', '0.5'],
+    ['--packages', path.join(settings.harnessPath, 'lean-packages-stable')], ['--cpus', '0.5'],
     ['--agents', '8'], ['--max-output-tokens', '4294967295'], ['--refute', 'Demo.claim'],
   ]) {
     assert.notEqual(args.indexOf(flag), -1, flag);
@@ -195,7 +195,7 @@ test('a definitions-only scope loads from the selected project and requires dist
 test('source discovery skips generated files and detects a conflict with the automatic verifier library', async t => {
   const root = await temp(t), source = path.join(root, 'source');
   await project(source);
-  for (const dir of ['.lake', 'runs', 'lean-packages-dev']) {
+  for (const dir of ['.lake', 'runs', 'lean-packages-dev', 'lean-packages-stable']) {
     await fs.mkdir(path.join(source, dir));
     await fs.writeFile(path.join(source, dir, 'Stale.lean'), 'example : True := trivial\n');
   }

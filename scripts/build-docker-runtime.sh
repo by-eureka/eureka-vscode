@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 profile=${1:-core}
 [[ "$profile" = core || "$profile" = mathlib ]] || { echo 'Choose core or mathlib.' >&2; exit 1; }
-image=${IMAGE:-eureka-vscode-runtime:dev-$profile}
+image=${IMAGE:-eureka-vscode-runtime:stable-$profile}
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 source_dir="$stage/source"

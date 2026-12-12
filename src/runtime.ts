@@ -46,7 +46,7 @@ export async function projectPackages(root: string): Promise<string[]> {
 }
 
 export async function checkProjectPackages(root: string, settings: RunSettings): Promise<void> {
-  const directory = settings.packagesPath || path.join(settings.harnessPath, 'lean-packages-dev');
+  const directory = settings.packagesPath || path.join(settings.harnessPath, 'lean-packages-stable');
   const missing: string[] = [];
   for (const name of await projectPackages(root)) {
     if (!(await fs.stat(path.join(directory, name)).catch(() => undefined))?.isDirectory()) missing.push(name);

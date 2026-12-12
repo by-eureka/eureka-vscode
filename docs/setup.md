@@ -30,7 +30,7 @@ Run **Eureka: Configure Model and API Key**. Supply the API base and exact model
 - **Token probabilities.** Eureka requires log probabilities by default. Choose the option allowing responses without logprobs if the provider omits them on tool-only turns. The setting is `eureka.logprobs`.
 - **Run length.** `eureka.maxTurns` limits turns. Set it to `0` for unlimited turns with the bundled controller. `eureka.maxOutputTokens` applies per response, including reasoning. Long runs can continue spending tokens across context compactions until you stop them.
 
-Open VS Code Settings and search for `@ext:by-eureka.eureka-lean` to see all options and their defaults. The CLI has additional authentication options. [Harness gateway configuration](https://github.com/by-eureka/eureka/blob/dev/harness/deploy/README.md#litellm-and-tapis-authentication)
+Open VS Code Settings and search for `@ext:by-eureka.eureka-lean` to see all options and their defaults. The CLI has additional authentication options. [Harness gateway configuration](https://github.com/by-eureka/eureka/blob/main/harness/deploy/README.md#litellm-and-tapis-authentication)
 
 ## Native Linux setup
 
@@ -38,7 +38,7 @@ On Ubuntu, set `eureka.executionBackend` to `native` in user settings, then run 
 
 - **Set up a managed runtime** uses the system tools and Docker access you already have. It builds the pinned harness and prepares packages in extension storage.
 - **Set up runtime and missing system dependencies** can install system prerequisites on Ubuntu 24.04. Review the terminal's sudo prompts for changes such as Docker group membership or a scoped Bubblewrap AppArmor policy. Reconnect after a group change.
-- **Use an existing Eureka dev checkout** selects your own built controller. Set `eureka.packagesPath` and `eureka.image` to matching dependencies and image. Read the [harness runtime guide](https://github.com/by-eureka/eureka/blob/dev/harness/deploy/README.md#setup) when preparing a checkout.
+- **Use an existing Eureka stable checkout** selects your own built controller. Set `eureka.packagesPath` and `eureka.image` to matching dependencies and image. Read the [harness runtime guide](https://github.com/by-eureka/eureka/blob/main/harness/deploy/README.md#setup) when preparing a checkout.
 
 ### Select a runtime per project
 

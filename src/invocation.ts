@@ -27,7 +27,7 @@ export function buildInvocation(settings: RunSettings, runDir: string, workflow:
     executable: path.join(settings.harnessPath, 'harness/target/debug/harness'), cwd: settings.harnessPath,
     args: [
       '--template', path.join(runDir, 'template'), '--store', path.join(runDir, 'store'),
-      '--packages', settings.packagesPath || path.join(settings.harnessPath, 'lean-packages-dev'),
+      '--packages', settings.packagesPath || path.join(settings.harnessPath, 'lean-packages-stable'),
       '--beam-skill', path.join(settings.harnessPath, 'lean-beam/skills/lean-beam'),
       '--image', settings.image, '--network', 'none', '--base-url', baseUrl, '--model', settings.model,
       '--workflow', workflow, '--prompt', prompt, '--trace', path.join(runDir, 'trace.jsonl'),
