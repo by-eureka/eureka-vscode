@@ -11,7 +11,7 @@ export interface VerificationConfig {
   external_kernels?: Record<string, string[]>;
 }
 export interface ProjectSpec { files: string[]; verification: VerificationConfig; prepared: boolean }
-const excluded = new Set(['.git', '.lake', '.beam', '.eureka', 'node_modules', 'target', 'runs', 'store', 'lean-packages', 'lean-packages-dev', '__pycache__']);
+const excluded = new Set(['.git', '.lake', '.beam', '.eureka', 'node_modules', 'target', 'runs', 'store', 'lean-packages', 'lean-packages-dev', 'lean-packages-stable', '__pycache__']);
 const maxFile = 4 * 1024 * 1024;
 
 function names(value: unknown): value is string[] {

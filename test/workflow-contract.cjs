@@ -22,13 +22,10 @@ for (const event of ['tool_start', 'tool']) {
 }
 
 const toolTurns = path.join(root, 'harness/contracts/v1/tool-turns.jsonl');
-// The stable controller pin predates explicit turn numbers on tool rows.
-if (fs.existsSync(toolTurns)) {
-  const rows = fs.readFileSync(toolTurns, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
-  const turns = groupTurns(rows.map((row, index) => normalizeEvent(index + 1, row)));
-  assert.deepEqual(turns.map(turn => [turn.n, turn.calls.map(call => [call.name, call.start?.seq, call.end?.seq])]),
-    [[1, [['read_file', 1, 2]]], [2, [['submit', 3, 4]]]]);
-}
+const rows = fs.readFileSync(toolTurns, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
+const turns = groupTurns(rows.map((row, index) => normalizeEvent(index + 1, row)));
+assert.deepEqual(turns.map(turn => [turn.n, turn.calls.map(call => [call.name, call.start?.seq, call.end?.seq])]),
+  [[1, [['read_file', 1, 2]]], [2, [['submit', 3, 4]]]]);
 
 const binary = process.argv[3];
 const exit = binary ? JSON.parse(fs.readFileSync(path.join(root, 'harness/contracts/v1/cli-exit.json'), 'utf8')) : undefined;

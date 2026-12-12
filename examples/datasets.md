@@ -38,8 +38,8 @@ It does not execute downloaded Lean, change system tools or set runtime profiles
 ```sh
 python scripts/prepare-demo-datasets.py \
   --demo /home/me/eureka-local-demo \
-  --stoch-template /home/me/eureka-dev/examples/simple \
-  --stoch-packages /home/me/eureka-dev/lean-packages-dev \
+  --stoch-template /home/me/eureka-stable/examples/simple \
+  --stoch-packages /home/me/eureka-stable/lean-packages-stable \
   --leetcode-template /home/me/leetcode-rust-lean \
   --aeneas-packages /home/me/leetcode-rust-lean/.lake/packages \
   --cache /home/me/.cache/eureka-demo-datasets

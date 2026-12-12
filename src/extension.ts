@@ -257,7 +257,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
   }
   private async projects(): Promise<WorkspaceProject[]> {
     if (this.projectCatalog && this.projectCatalog.expires > Date.now()) return this.projectCatalog.projects;
-    const configs = await vscode.workspace.findFiles('**/{.eureka/project.json,config.json}', '**/{.git,.lake,.beam,node_modules,target,runs,store,lean-packages,lean-packages-dev}/**', 200);
+    const configs = await vscode.workspace.findFiles('**/{.eureka/project.json,config.json}', '**/{.git,.lake,.beam,node_modules,target,runs,store,lean-packages,lean-packages-dev,lean-packages-stable}/**', 200);
     const roots = [...new Set(configs.map(uri => uri.fsPath.endsWith(path.join('.eureka', 'project.json')) ? path.dirname(path.dirname(uri.fsPath)) : path.dirname(uri.fsPath)))];
     const projects: WorkspaceProject[] = []; let targets = 0;
     for (const root of roots) {
@@ -357,11 +357,11 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
   }
   private async runtime(settings: RunSettings, root?: string) {
     if (!setupPlatform(process.platform).supported) throw new Error(setupPlatform(process.platform).title);
-    if (!path.isAbsolute(settings.harnessPath)) throw new Error('Set eureka.harnessPath to the absolute path of a separate built dev checkout.');
+    if (!path.isAbsolute(settings.harnessPath)) throw new Error('Set eureka.harnessPath to the absolute path of a separate built stable checkout.');
     if (this.dockerMode()) return prepareDockerRuntime(settings.image, root);
     await fs.access(path.join(settings.harnessPath, 'harness/target/debug/harness'), fs.constants.X_OK);
     await fs.access(path.join(settings.harnessPath, 'lean-beam/skills/lean-beam/SKILL.md'));
-    await fs.access(settings.packagesPath || path.join(settings.harnessPath, 'lean-packages-dev'));
+    await fs.access(settings.packagesPath || path.join(settings.harnessPath, 'lean-packages-stable'));
     if (root) await checkProjectPackages(root, settings);
     const env = controllerEnv(undefined);
     if (settings.maxTurns === 0) {
@@ -377,7 +377,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
   private async checkSetup() {
     this.trusted();
     const root = await this.root();
-    if ((!this.dockerMode() && !this.settings(root).harnessPath) || (this.dockerMode() && this.settings(root).image === 'eureka-lean:dev')) {
+    if ((!this.dockerMode() && !this.settings(root).harnessPath) || (this.dockerMode() && this.settings(root).image === 'eureka-lean:stable')) {
       await this.setup(); return;
     }
     await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Checking Eureka runtime' }, () => this.runtime(this.settings(root), root));
@@ -420,11 +420,11 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     const mode = await vscode.window.showQuickPick([
       { label: 'Set up a managed runtime', description: 'Install user-scoped Rust/elan, fetch the pinned harness, build Docker runtime; reuse system dependencies', mode: 'user' },
       { label: 'Set up runtime and missing system dependencies', description: 'Ubuntu 24.04. Sudo may install packages, a scoped Bubblewrap policy, and Docker-group access (host-level privilege); reconnect may be needed', mode: 'system' },
-      { label: 'Use an existing Eureka dev checkout', description: 'Keep your installed tools and matching runtime', mode: 'existing' },
+      { label: 'Use an existing Eureka stable checkout', description: 'Keep your installed tools and matching runtime', mode: 'existing' },
     ], { title: 'Eureka: runtime setup', placeHolder: 'Setup runs visibly in a terminal, downloads toolchains and builds a large image. It can be resumed.' });
     if (!mode || this.disposed) return false;
     if (mode.mode === 'existing') {
-      const picked = await vscode.window.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, canSelectMany: false, title: 'Choose the installed Eureka dev checkout' });
+      const picked = await vscode.window.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, canSelectMany: false, title: 'Choose the installed Eureka stable checkout' });
       if (!picked?.[0] || this.disposed) return false;
       const root = await this.root().catch(() => undefined);
       const harnessPath = picked[0].fsPath;
@@ -550,7 +550,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
         firstLine: range.start.line + 1, lastLine: range.end.line + (range.end.character === 0 ? 0 : 1) } : undefined;
       if (parent?.noteSources) throw new Error('Accept the proposed modules, then configure their proof targets before starting a proof follow-up.');
       const root = await this.root(parent?.root ? [vscode.Uri.file(parent.root)] : uris); if (!root) return;
-      if (((!this.dockerMode() && !this.settings(root).harnessPath) || (this.dockerMode() && this.settings(root).image === 'eureka-lean:dev')) && !(await this.setup(true))) return;
+      if (((!this.dockerMode() && !this.settings(root).harnessPath) || (this.dockerMode() && this.settings(root).image === 'eureka-lean:stable')) && !(await this.setup(true))) return;
       const settings = this.settings(root);
       const workflow = input ? { label: input.workflow } : await vscode.window.showQuickPick(workflows.map(([label, description]) => ({ label, description })), { title: 'Eureka: choose a workflow' });
       if (!workflow) return;
@@ -1093,7 +1093,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
       if (this.keyStatus?.endpoint !== keyEndpoint || this.keyStatus.noBearerAuth !== settings.noBearerAuth) this.keyStatus = { endpoint: keyEndpoint, noBearerAuth: settings.noBearerAuth, configured: settings.noBearerAuth || !!(await this.context.secrets.get(keyEndpoint)) };
       const base = {
         type: 'state', selected: run?.id ?? null, home: await this.homeContext(),
-        context: { file: editor ? vscode.workspace.asRelativePath(editor.document.uri) : undefined, selection: editor && !editor.selection.isEmpty ? `${editor.selection.start.line + 1}–${editor.selection.end.line + 1}` : undefined, model: settings.model, connected: this.keyStatus.configured, runtimeReady: this.dockerMode() ? settings.image !== 'eureka-lean:dev' : !!settings.harnessPath, trusted: vscode.workspace.isTrusted },
+        context: { file: editor ? vscode.workspace.asRelativePath(editor.document.uri) : undefined, selection: editor && !editor.selection.isEmpty ? `${editor.selection.start.line + 1}–${editor.selection.end.line + 1}` : undefined, model: settings.model, connected: this.keyStatus.configured, runtimeReady: this.dockerMode() ? settings.image !== 'eureka-lean:stable' : !!settings.harnessPath, trusted: vscode.workspace.isTrusted },
         workflows: workflows.map(([name, description]) => ({ name, description })),
       };
       if (!run) { await sendState({ ...base, review: null }, false); return; }

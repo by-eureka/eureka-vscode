@@ -27,7 +27,7 @@ async function main() {
   await fs.mkdir(path.join(directory, 'store'), { recursive: true, mode: 0o700 });
   const spec = await projectSpec(project);
   await snapshotProject(project, path.join(directory, 'template'), spec, spec.files);
-  const settings = { harnessPath: path.join(home, '.local/share/eureka-vscode-preview/checked-harness'), packagesPath: path.join(home, 'eureka-dev/lean-packages-dev'), image: 'eureka-lean:dev', baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash', noBearerAuth: false, logprobs: false, maxTurns: 6, maxOutputTokens: 2048, agents: 1, memoryMiB: 2048, cpus: 1, effort: 'low' };
+  const settings = { harnessPath: path.join(home, '.local/share/eureka-vscode-preview/checked-harness'), packagesPath: path.join(home, 'eureka-stable/lean-packages-stable'), image: 'eureka-lean:stable', baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash', noBearerAuth: false, logprobs: false, maxTurns: 6, maxOutputTokens: 2048, agents: 1, memoryMiB: 2048, cpus: 1, effort: 'low' };
   const invocation = buildInvocation(settings, directory, 'autoprove', 'Complete both Demo.add_comm_nat and Demo.two_mul_eq in Demo.lean without changing their statements. Nat.add_comm and Nat.two_mul are available. Use write_file or apply_patch to update Demo.lean, then submit. Keep this smoke check short.');
   child = launchController(invocation, directory, secret);
   const timeout = setTimeout(() => child.kill('SIGTERM'), 150000);

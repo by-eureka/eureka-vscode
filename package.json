@@ -239,17 +239,17 @@
           "type": "string",
           "default": "",
           "scope": "machine",
-          "description": "Absolute path to a separate Eureka dev checkout, built with its submodules."
+          "description": "Absolute path to a separate Eureka stable checkout, built with its submodules."
         },
         "eureka.packagesPath": {
           "type": "string",
           "default": "",
           "scope": "machine",
-          "description": "Prepared dependencies matching the project. Defaults to lean-packages-dev in the harness checkout."
+          "description": "Prepared dependencies matching the project. Defaults to lean-packages-stable in the harness checkout."
         },
         "eureka.image": {
           "type": "string",
-          "default": "eureka-lean:dev",
+          "default": "eureka-lean:stable",
           "scope": "machine",
           "description": "Docker image matching this project's exact Lean compiler."
         },
